@@ -9,13 +9,14 @@ export async function POST(request: NextRequest) {
   const auth = await requireAdminRequestAccess(request, slug);
   if (!auth.ok) return auth.response;
 
-  let body: { bookingId?: string };
+  let body: { bookingId?: string; packageId?: string };
   try {
     body = await request.json();
   } catch {
     return NextResponse.json({ error: 'Невалидни данни.' }, { status: 400 });
   }
   const bookingId = body.bookingId?.trim();
+  const packageId = body.packageId?.trim() || null;
   if (!bookingId) return NextResponse.json({ error: 'Липсва резервация.' }, { status: 400 });
 
   const rows = await sql`
@@ -44,6 +45,9 @@ export async function POST(request: NextRequest) {
     clientName: booking.client_name,
     clientPhone: booking.client_phone,
     clientEmail: booking.client_email,
+    // When the admin applies a credit from a specific package in the client
+    // dossier, draw from exactly that package instead of auto-picking.
+    packageId,
   });
   if (!packageUsage) {
     return NextResponse.json(
