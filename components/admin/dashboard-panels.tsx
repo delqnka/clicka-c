@@ -3496,6 +3496,63 @@ export function ClientsPanel({
       });
     }
   }, [slug]);
+
+  // "Apply credit" picker: lets the studio draw a package credit onto a specific
+  // booking straight from the client card, instead of hunting for it in the
+  // schedule. This links the booking (pays the trainer by package) rather than
+  // just burning the counter, which was the source of stranded credits.
+  const [creditPicker, setCreditPicker] = React.useState<ClientSummary | null>(null);
+  const [applyingCreditFor, setApplyingCreditFor] = React.useState<string | null>(null);
+  const [creditPickerError, setCreditPickerError] = React.useState('');
+
+  const openCreditPicker = React.useCallback(async (client: ClientSummary) => {
+    setCreditPicker(client);
+    setCreditPickerError('');
+    await loadDossier(client);
+  }, [loadDossier]);
+
+  const applyCreditToBooking = React.useCallback(async (client: ClientSummary, bookingId: string) => {
+    if (!client.activePackage) return;
+    setApplyingCreditFor(bookingId);
+    setCreditPickerError('');
+    try {
+      const res = await fetch(`/api/bookings/package-credit?slug=${encodeURIComponent(slug)}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ bookingId, packageId: client.activePackage.id }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || (isEn ? 'Could not apply the credit.' : 'Кредитът не можа да се приложи.'));
+      await loadDossier(client);
+    } catch (err) {
+      setCreditPickerError(err instanceof Error ? err.message : (isEn ? 'Error.' : 'Грешка.'));
+    } finally {
+      setApplyingCreditFor(null);
+    }
+  }, [slug, loadDossier, isEn]);
+
+  const reduceCounterCorrection = React.useCallback(async (client: ClientSummary) => {
+    if (!client.activePackage || !onUpdatePackage) return;
+    const ok = window.confirm(isEn
+      ? 'This only reduces the credit counter as a correction. It does NOT mark a class as paid by package or pay the trainer. To apply a credit to a class, pick the class above. Continue?'
+      : 'Това само намалява брояча на кредитите (корекция). НЕ маркира клас като платен по пакет и НЕ плаща треньора. За да приложиш кредит към час, избери час отгоре. Да продължа ли?');
+    if (!ok) return;
+    setPackageBusyKey(client.key);
+    try {
+      await onUpdatePackage(client, {
+        packageId: client.activePackage.id,
+        packageName: client.activePackage.packageName,
+        totalSessions: client.activePackage.totalSessions,
+        usedSessions: Math.min(client.activePackage.totalSessions, client.activePackage.usedSessions + 1),
+        price: null,
+        validTo: normalizeDateKey(client.activePackage.expiresAt),
+      });
+      setCreditPicker(null);
+    } finally {
+      setPackageBusyKey(null);
+    }
+  }, [onUpdatePackage, isEn]);
+
   const [importOpen, setImportOpen] = React.useState(false);
   const [importText, setImportText] = React.useState('');
   const [importBusy, setImportBusy] = React.useState<MembershipImportMode | null>(null);
@@ -3832,6 +3889,93 @@ export function ClientsPanel({
       document.body,
     )}
 
+    {creditPicker && createPortal(
+      <div
+        role="dialog"
+        aria-modal="true"
+        style={{ position: 'fixed', inset: 0, zIndex: 305, overflowY: 'auto', WebkitOverflowScrolling: 'touch', overscrollBehaviorY: 'contain', background: 'rgba(0,0,0,0.42)', padding: isMobile ? '12px 12px max(24px, env(safe-area-inset-bottom, 24px))' : 16, boxSizing: 'border-box' }}
+        onClick={() => { if (!applyingCreditFor) { setCreditPicker(null); setCreditPickerError(''); } }}
+      >
+        <div
+          style={{ background: '#fff', borderRadius: isMobile ? 18 : 16, width: '100%', maxWidth: 480, margin: '0 auto', boxSizing: 'border-box', padding: isMobile ? '18px 18px max(18px, env(safe-area-inset-bottom, 18px))' : '20px 20px 18px' }}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div style={{ display: 'flex', justifyContent: 'space-between', gap: 12, alignItems: 'flex-start', marginBottom: 6 }}>
+            <div>
+              <p style={{ margin: 0, fontSize: 12, color: T.subtle, fontWeight: 850, textTransform: 'uppercase', letterSpacing: '0.08em' }}>
+                {isEn ? 'Apply credit to a class' : 'Приложи кредит към час'}
+              </p>
+              <p style={{ margin: '3px 0 0', fontSize: 14, fontWeight: 850, color: '#111' }}>{creditPicker.name}</p>
+              {creditPicker.activePackage ? (
+                <p style={{ margin: '2px 0 0', fontSize: 12, color: T.muted }}>
+                  {creditPicker.activePackage.packageName} · {isEn ? `${creditPicker.activePackage.remainingSessions} credits left` : `остават ${creditPicker.activePackage.remainingSessions} кредита`}
+                </p>
+              ) : null}
+            </div>
+            <button type="button" onClick={() => { if (!applyingCreditFor) { setCreditPicker(null); setCreditPickerError(''); } }} style={{ border: `1px solid ${T.border}`, borderRadius: 999, background: '#fff', padding: '4px 10px', fontSize: 12, fontWeight: 800, cursor: 'pointer', color: '#111' }}>✕</button>
+          </div>
+
+          <p style={{ margin: '4px 0 10px', fontSize: 12, color: T.muted, lineHeight: 1.4 }}>
+            {isEn
+              ? 'Pick a class to pay from this package — it is marked as paid by package and the trainer is paid the package rate.'
+              : 'Избери час, който да се плати от този пакет — маркира се като „по пакет" и треньорът се плаща по пакетната тарифа.'}
+          </p>
+
+          {(() => {
+            const state = dossierByKey[creditPicker.key];
+            if (!state || state.loading) return <p style={{ margin: '8px 0', fontSize: 13, color: T.muted }}>{isEn ? 'Loading…' : 'Зареждане…'}</p>;
+            if (state.error) return <p style={{ margin: '8px 0', fontSize: 13, color: '#B91C1C' }}>{isEn ? 'Could not load the client\'s classes.' : 'Часовете на клиента не се заредиха.'}</p>;
+            const uncovered = (state.bookings ?? [])
+              .filter((b) => !b.by_package && !['cancelled', 'canceled', 'отказана', 'анулирана'].includes(String(b.status ?? '').trim().toLowerCase()))
+              .sort((a, b) => `${b.date} ${b.time}`.localeCompare(`${a.date} ${a.time}`));
+            if (uncovered.length === 0) return <p style={{ margin: '8px 0', fontSize: 13, color: T.muted }}>{isEn ? 'No classes without a credit.' : 'Няма часове без кредит.'}</p>;
+            return (
+              <div style={{ display: 'grid', gap: 7, maxHeight: 320, overflowY: 'auto' }}>
+                {uncovered.map((b) => {
+                  const multiBed = Math.max(1, Math.round(Number(b.booking_quantity ?? 1) || 1)) > 1;
+                  const busy = applyingCreditFor === b.id;
+                  return (
+                    <div key={b.id} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, border: `1px solid ${T.border}`, borderRadius: 10, padding: '8px 11px' }}>
+                      <div style={{ minWidth: 0 }}>
+                        <span style={{ fontSize: 13, fontWeight: 750, color: '#111' }}>{b.date} · {b.time}</span>
+                        <span style={{ display: 'block', fontSize: 12, color: T.muted, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{b.service_name ?? ''}</span>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={Boolean(applyingCreditFor) || multiBed}
+                        title={multiBed ? (isEn ? 'Multi-spot booking — apply a credit on a single-person booking.' : 'Резервация за няколко места — приложи кредит на резервация за един човек.') : undefined}
+                        onClick={() => void applyCreditToBooking(creditPicker, b.id)}
+                        style={{ flexShrink: 0, border: 'none', borderRadius: 999, background: '#047857', color: '#fff', padding: '6px 12px', fontSize: 12, fontWeight: 800, cursor: (applyingCreditFor || multiBed) ? 'not-allowed' : 'pointer', opacity: (Boolean(applyingCreditFor) || multiBed) ? 0.5 : 1 }}
+                      >
+                        {busy ? (isEn ? 'Applying…' : 'Прилагам…') : (isEn ? 'Apply' : 'Приложи')}
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            );
+          })()}
+
+          {creditPickerError ? <p style={{ margin: '10px 0 0', fontSize: 13, color: '#B91C1C', fontWeight: 700 }}>{creditPickerError}</p> : null}
+
+          <div style={{ marginTop: 14, paddingTop: 12, borderTop: `1px solid ${T.border}` }}>
+            <button
+              type="button"
+              disabled={packageBusyKey === creditPicker.key}
+              onClick={() => void reduceCounterCorrection(creditPicker)}
+              style={{ border: `1px solid ${T.border}`, borderRadius: 999, background: '#fff', color: '#111', padding: '7px 12px', fontSize: 12, fontWeight: 750, cursor: packageBusyKey === creditPicker.key ? 'wait' : 'pointer', opacity: packageBusyKey === creditPicker.key ? 0.6 : 1 }}
+            >
+              {isEn ? 'Just reduce the counter (correction)' : 'Само намали брояча (корекция)'}
+            </button>
+            <p style={{ margin: '6px 0 0', fontSize: 11, color: T.subtle, lineHeight: 1.4 }}>
+              {isEn ? 'Does not mark any class as paid or pay a trainer.' : 'Не маркира клас като платен и не плаща на треньор.'}
+            </p>
+          </div>
+        </div>
+      </div>,
+      document.body,
+    )}
+
     {onImportMemberships && (
       <div style={{ border: `1px solid ${T.border}`, borderRadius: 14, background: '#fff', padding: isMobile ? 12 : 14, marginBottom: 14, boxShadow: '0 4px 16px rgba(0,0,0,0.06)' }}>
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
@@ -4086,25 +4230,10 @@ export function ClientsPanel({
                   <button
                     type="button"
                     disabled={packageBusyKey === client.key || client.activePackage.remainingSessions <= 0}
-                    onClick={async () => {
-                      if (!client.activePackage) return;
-                      setPackageBusyKey(client.key);
-                      try {
-                        await onUpdatePackage(client, {
-                          packageId: client.activePackage.id,
-                          packageName: client.activePackage.packageName,
-                          totalSessions: client.activePackage.totalSessions,
-                          usedSessions: Math.min(client.activePackage.totalSessions, client.activePackage.usedSessions + 1),
-                          price: null,
-                          validTo: normalizeDateKey(client.activePackage.expiresAt),
-                        });
-                      } finally {
-                        setPackageBusyKey(null);
-                      }
-                    }}
-                    style={{ border: '1px solid rgba(220,38,38,0.24)', borderRadius: 999, background: '#FEF2F2', color: '#B91C1C', padding: '4px 10px', fontSize: 12, fontWeight: 750, cursor: packageBusyKey === client.key ? 'wait' : 'pointer', opacity: packageBusyKey === client.key || client.activePackage.remainingSessions <= 0 ? 0.55 : 1 }}
+                    onClick={() => void openCreditPicker(client)}
+                    style={{ border: '1px solid rgba(5,150,105,0.28)', borderRadius: 999, background: '#ECFDF5', color: '#047857', padding: '4px 10px', fontSize: 12, fontWeight: 750, cursor: packageBusyKey === client.key ? 'wait' : 'pointer', opacity: packageBusyKey === client.key || client.activePackage.remainingSessions <= 0 ? 0.55 : 1 }}
                   >
-                    {isEn ? 'Remove credit' : 'Отнеми кредит'}
+                    {isEn ? 'Apply credit' : 'Приложи кредит'}
                   </button>
                 ) : null}
                 {client.activePackage && onUpdatePackage ? (
