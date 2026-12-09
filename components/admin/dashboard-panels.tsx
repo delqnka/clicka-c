@@ -1098,6 +1098,16 @@ export function BookingsPanel({
       arr.push(booking);
       map.set(key, arr);
     }
+    // Resolving the timetable is not free, and many rows share a date.
+    const slotsByDate = new Map<string, BookingClassSlot[]>();
+    const daySlotsFor = (date: string): BookingClassSlot[] => {
+      if (!date) return [];
+      const cached = slotsByDate.get(date);
+      if (cached) return cached;
+      const slots = getClassSlotsForDateEffective(classSchedule, date, classOverrides);
+      slotsByDate.set(date, slots);
+      return slots;
+    };
     return [...map.entries()]
       .map(([key, rows]) => {
         const [date = '', time = '—'] = key.split('|');
@@ -1105,11 +1115,24 @@ export function BookingsPanel({
         const first = sortedRows[0];
         const start = timeToMinutes(time);
         const duration = Math.max(5, Number(first?.service_duration ?? slotIntervalMin) || slotIntervalMin);
+        // These rows are grouped from bookings, which store a service name but
+        // no id. Take the id from the timetable slot at this date and time, so
+        // editing the class from here cannot drop it. Matched on the slot, not
+        // on the service name: name matching is what caused the package bugs.
+        const trainerName = first ? getBookingStaffName(first) : '';
+        const slotsAtTime = daySlotsFor(date).filter((slot) => slot.start === time);
+        const matchedSlot = (trainerName
+          ? slotsAtTime.find((slot) => normalizeTrainerName(slot.trainer) === normalizeTrainerName(trainerName))
+          : undefined)
+          // One class at this time: the trainer may have been reassigned on the
+          // booking, but there is no other slot it could belong to.
+          ?? (slotsAtTime.length === 1 ? slotsAtTime[0] : undefined);
         return {
           date,
           time,
           endTime: start == null ? undefined : minutesToTime(start + duration),
           className: String(first?.service_name ?? '').trim() || undefined,
+          serviceId: matchedSlot?.serviceId,
           trainer: first ? getBookingStaffName(first) : undefined,
           capacity: resolveBookingCapacityFromRows(sortedRows),
           rows: sortedRows,
@@ -1121,7 +1144,7 @@ export function BookingsPanel({
         if (dateCompare !== 0) return dateCompare;
         return timeSortKey(a.time) - timeSortKey(b.time);
       });
-  }, [panelVisibleBookings, locale, slotIntervalMin]);
+  }, [panelVisibleBookings, locale, slotIntervalMin, classSchedule, classOverrides]);
   const dailyTimelineRows = React.useMemo(
     () =>
       selectedCalendarDate
