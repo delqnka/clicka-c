@@ -60,6 +60,23 @@ export function HoursTabPanel({
     }))
     .filter((service) => service.label.trim());
 
+  /** Which service a class slot points at, by the same rule the picker uses. */
+  function slotServiceId(slot: AdminSitePayload['classSchedule'][string][number]): string {
+    if (slot.serviceId && classServiceOptions.some((item) => item.id === slot.serviceId)) return slot.serviceId;
+    return classServiceOptions.find((item) => item.label === slot.className || item.name === slot.className)?.id ?? '';
+  }
+
+  // A class with no service cannot be matched to a package, so the booking
+  // cannot tell which credits may pay for it — and the class shows up nameless
+  // in the schedule. Saving is blocked until every slot names its service.
+  const classSlotsWithoutService = dayDefs.flatMap((day) => {
+    const slots = (site.classSchedule ?? {})[DAY_KEY_TO_CLASS_DAY[day.key]] ?? [];
+    return slots
+      .filter((slot) => !slotServiceId(slot))
+      .map((slot) => `${day.label} ${slot.start || '--:--'}`);
+  });
+  const hoursSaveBlocked = classSlotsWithoutService.length > 0;
+
   const timeInp = (extra?: CSSProperties): CSSProperties => ({
     ...inp,
     minWidth: 0,
@@ -431,11 +448,7 @@ export function HoursTabPanel({
                   aria-label={isEn ? 'Class end' : 'Край на клас'}
                 />
                 <select
-                  value={
-                    slot.serviceId && classServiceOptions.some((item) => item.id === slot.serviceId)
-                      ? slot.serviceId
-                      : classServiceOptions.find((item) => item.label === slot.className || item.name === slot.className)?.id ?? ''
-                  }
+                  value={slotServiceId(slot)}
                   onChange={(e) => {
                     const service = classServiceOptions.find((item) => item.id === e.target.value);
                     const patch: Partial<AdminSitePayload['classSchedule'][string][number]> = {
@@ -533,11 +546,16 @@ export function HoursTabPanel({
           <button
             type="button"
             onClick={saveHours}
-            disabled={busyKey === 'hours'}
+            disabled={busyKey === 'hours' || hoursSaveBlocked}
+            title={hoursSaveBlocked
+              ? (isEn
+                ? `Choose a service for: ${classSlotsWithoutService.join(', ')}`
+                : `Изберете услуга за: ${classSlotsWithoutService.join(', ')}`)
+              : undefined}
             style={{
               ...ADMIN_COMPACT_SAVE_BTN,
-              opacity: busyKey === 'hours' ? 0.7 : 1,
-              cursor: busyKey === 'hours' ? 'wait' : 'pointer',
+              opacity: busyKey === 'hours' || hoursSaveBlocked ? 0.7 : 1,
+              cursor: busyKey === 'hours' ? 'wait' : hoursSaveBlocked ? 'not-allowed' : 'pointer',
             }}
           >
             {busyKey === 'hours' ? (isEn ? 'Saving…' : 'Запазване…') : (isEn ? 'Save' : 'Запази')}
@@ -545,6 +563,26 @@ export function HoursTabPanel({
         </div>
       }
     >
+      {hoursSaveBlocked ? (
+        <p
+          role="alert"
+          style={{
+            margin: '0 0 10px',
+            borderRadius: 10,
+            background: '#FFFBEB',
+            border: '1px solid #FDE68A',
+            color: '#92400E',
+            padding: '10px 11px',
+            fontSize: 12.5,
+            fontWeight: 700,
+            lineHeight: 1.45,
+          }}
+        >
+          {isEn
+            ? `Choose a service for every class before saving — missing: ${classSlotsWithoutService.join(', ')}. A class without a service shows up nameless and no package can be matched to it.`
+            : `Изберете услуга за всеки клас, преди да запазите — липсва при: ${classSlotsWithoutService.join(', ')}. Клас без услуга остава без име и никой пакет не може да се свърже с него.`}
+        </p>
+      ) : null}
       {isMobile ? (
         <div style={{ display: 'grid', gap: 8 }}>
           <div
