@@ -811,6 +811,9 @@ export async function POST(request: NextRequest) {
         clientPhone,
         clientEmail: normalizedClientEmail,
         packageId: selectedPackage?.id ?? null,
+        // Never let a credit be drawn for a service the package does not cover,
+        // even when the caller explicitly asked to use a package.
+        serviceId: bookedServiceId,
       }).catch((err) => {
         console.error('[bookings POST] package consume failed', err);
         return null;

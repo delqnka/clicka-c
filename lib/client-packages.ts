@@ -54,17 +54,25 @@ export async function findActiveClientPackage(input: {
    * The id of the service being booked. When provided, a package only pays for
    * the booking if its definition covers that service (its `service_ids`); a
    * definition with no services, or a package with no definition, is
-   * unrestricted. When omitted/empty (e.g. the package-status lookup, which has
-   * no service context) no service filter is applied. This stops a Reformer
-   * package from being spent on a Mat Pilates class.
+   * unrestricted. When omitted/empty a RESTRICTED package is skipped rather
+   * than allowed: an unidentified class must not spend a Reformer credit. This
+   * stops a Reformer package from being spent on a Mat Pilates class.
    */
   serviceId?: string | null;
+  /**
+   * Skip the coverage rule entirely. Only for a lookup that deliberately asks
+   * "does this client hold any credits at all?" — the booking form uses it to
+   * say "your package does not cover this class" instead of "no package".
+   * Never pass this on a path that spends a credit.
+   */
+  ignoreCoverage?: boolean;
 }): Promise<ClientPackageUsageSummary | null> {
   await ensureClientPackagesSchema();
   const email = input.clientEmail?.trim().toLowerCase() || '';
   const phoneDigits = normalizePhoneForMatch(input.clientPhone);
   if (!email && !phoneDigits) return null;
   const serviceId = input.serviceId?.trim() || '';
+  const ignoreCoverage = input.ignoreCoverage === true;
 
   // A phone number is a stronger identifier than email: family members can
   // share an inbox. Only fall back to email when no usable phone was entered.
@@ -100,15 +108,16 @@ export async function findActiveClientPackage(input: {
         OR (${phoneDigits} = '' AND ${email} <> '' AND lower(trim(coalesce(cp.client_email, ''))) = ${email})
       )
       AND (
-        -- No service context (e.g. the package-status lookup): keep legacy
-        -- behaviour and do not filter by service.
-        ${serviceId} = ''
-        -- Unrestricted package: no definition, or a definition that covers every service.
+        -- Deliberately unfiltered lookup (see ignoreCoverage).
+        ${ignoreCoverage}
+        -- Unrestricted package: no definition, or a definition covering every service.
         OR cp.package_definition_id IS NULL
         OR d.service_ids IS NULL
         OR jsonb_array_length(COALESCE(d.service_ids, '[]'::jsonb)) = 0
-        -- Otherwise the booked service must be one the package covers.
-        OR d.service_ids @> to_jsonb(${serviceId}::text)
+        -- A restricted package pays only for a service we KNOW it covers. With
+        -- no service id we cannot know, so it does not pay: a class we failed to
+        -- identify must never silently spend a Reformer credit.
+        OR (${serviceId} <> '' AND d.service_ids @> to_jsonb(${serviceId}::text))
       )
     ORDER BY cp.expires_at ASC, cp.created_at ASC
     LIMIT 2
@@ -279,6 +288,25 @@ export async function createClientPackage(input: {
   const packageName = input.packageName?.trim() || `${totalSessions} тренировки`;
   const validityDays = Math.max(1, Math.round(Number(input.validityDays ?? 30) || 30));
   const validTo = input.validTo?.trim() || null;
+
+  // A package with no definition covers EVERY service, so a Reformer package
+  // saved without the link would quietly pay for a Mat class. Callers do not
+  // always supply the id (admin quick-add, online purchase), so resolve it from
+  // the package name here — one place, for every caller. No exact name match
+  // means the package genuinely has no catalog counterpart and stays
+  // unrestricted, which is what an open challenge package wants.
+  let packageDefinitionId = input.packageDefinitionId?.trim() || null;
+  if (!packageDefinitionId) {
+    const matched = await sql`
+      SELECT id::text AS id
+      FROM client_package_definitions
+      WHERE salon_id = ${input.salonId}
+        AND lower(trim(name)) = lower(trim(${packageName}))
+      LIMIT 1
+    ` as { id: string }[];
+    packageDefinitionId = matched[0]?.id ?? null;
+  }
+
   const rows = await sql`
     INSERT INTO client_packages (
       salon_id, client_id, client_name, client_phone, client_email,
@@ -298,12 +326,12 @@ export async function createClientPackage(input: {
       -- package created from a definition is never stored price-less.
       COALESCE(
         ${input.price ?? null},
-        (SELECT d.price FROM client_package_definitions d WHERE d.id = ${input.packageDefinitionId?.trim() || null}::uuid)
+        (SELECT d.price FROM client_package_definitions d WHERE d.id = ${packageDefinitionId}::uuid)
       ),
       COALESCE(${input.validFrom?.trim() || null}::date, now()),
       COALESCE(${validTo}::date, (CURRENT_DATE + (${validityDays}::int * interval '1 day'))::date),
       ${input.source ?? 'admin'},
-      ${input.packageDefinitionId?.trim() || null}::uuid,
+      ${packageDefinitionId}::uuid,
       ${input.stripeCheckoutSessionId?.trim() || null}
     )
     ON CONFLICT (stripe_checkout_session_id)
@@ -350,12 +378,22 @@ export async function consumePackageForCompletedBooking(input: {
   /** The package selected during checkout. When supplied we must never fall
    * back to another package with a matching client. */
   packageId?: string | null;
+  /**
+   * The id of the service being paid for. A package only pays when its
+   * definition covers that service; a package with no definition, or a
+   * definition listing no services, is unrestricted. Omit/empty to skip the
+   * check (legacy callers). This is the last line of defence: it also stops an
+   * explicitly chosen package (admin "apply credit") from paying for a class it
+   * does not cover.
+   */
+  serviceId?: string | null;
 }): Promise<ClientPackageUsageSummary | null> {
   await ensureClientPackagesSchema();
   const email = input.clientEmail?.trim().toLowerCase() || '';
   const phoneDigits = normalizePhoneForMatch(input.clientPhone);
   const name = input.clientName.trim();
   const packageId = input.packageId?.trim() || null;
+  const serviceId = input.serviceId?.trim() || '';
 
   const rows = await sql`
     WITH pkg AS (
@@ -378,6 +416,25 @@ export async function consumePackageForCompletedBooking(input: {
               OR (${phoneDigits} <> '' AND regexp_replace(regexp_replace(coalesce(cp.client_phone, ''), '\\D', '', 'g'), '^(?:00359|359)?0*', '') = ${phoneDigits})
               OR lower(trim(cp.client_name)) = lower(trim(${name}))
             )
+          )
+        )
+        -- The package must cover the booked service. Written as EXISTS (not a
+        -- join) so the row lock below still targets client_packages only.
+        -- There is no "unknown service" escape here on purpose: a restricted
+        -- package pays only for a service we can name, so a class that failed
+        -- to resolve (an unnamed slot, a renamed service) cannot quietly spend
+        -- a Reformer credit. Unrestricted packages are unaffected.
+        AND (
+          cp.package_definition_id IS NULL
+          OR EXISTS (
+            SELECT 1
+            FROM client_package_definitions d
+            WHERE d.id = cp.package_definition_id
+              AND (
+                d.service_ids IS NULL
+                OR jsonb_array_length(COALESCE(d.service_ids, '[]'::jsonb)) = 0
+                OR (${serviceId} <> '' AND d.service_ids @> to_jsonb(${serviceId}::text))
+              )
           )
         )
       ORDER BY cp.expires_at ASC, cp.created_at ASC

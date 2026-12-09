@@ -27,7 +27,10 @@ export type BookingCompanion = {
 export type ActivePackageLookup = {
   // 'exhausted' — a package exists and is still valid, but every credit is
   // used up, so the client is told to buy a new one before this booking.
-  status: 'idle' | 'checking' | 'found' | 'not_found' | 'exhausted' | 'error';
+  // 'uncovered' — the client holds credits, but the package does not cover the
+  // class being booked (a Reformer package against a Mat class). The server
+  // will not spend a credit here, so the form must not promise one.
+  status: 'idle' | 'checking' | 'found' | 'not_found' | 'exhausted' | 'uncovered' | 'error';
   package: {
     packageName: string;
     totalSessions: number;

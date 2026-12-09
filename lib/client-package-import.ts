@@ -354,6 +354,17 @@ export async function importMembershipCsv(input: {
           price = ${row.price},
           purchased_at = COALESCE(${row.validFrom}::timestamptz, purchased_at),
           source = 'csv',
+          -- Fill a missing definition link so coverage starts applying, but
+          -- never overwrite a link that is already set.
+          package_definition_id = COALESCE(
+            package_definition_id,
+            (
+              SELECT d.id FROM client_package_definitions d
+              WHERE d.salon_id = ${input.salonId}
+                AND lower(trim(d.name)) = lower(trim(${row.packageName}))
+              LIMIT 1
+            )
+          ),
           updated_at = now()
         WHERE id = ${packageId}::uuid
           AND salon_id = ${input.salonId}
@@ -366,7 +377,8 @@ export async function importMembershipCsv(input: {
     const inserted = await sql`
       INSERT INTO client_packages (
         salon_id, client_id, client_name, client_phone, client_email,
-        package_name, total_sessions, used_sessions, price, purchased_at, expires_at, source
+        package_name, total_sessions, used_sessions, price, purchased_at, expires_at, source,
+        package_definition_id
       )
       VALUES (
         ${input.salonId},
@@ -380,7 +392,16 @@ export async function importMembershipCsv(input: {
         ${row.price},
         COALESCE(${row.validFrom}::timestamptz, now()),
         ${row.validTo}::date,
-        'csv'
+        'csv',
+        -- Link the catalog definition so service coverage applies. Without it
+        -- the package is unrestricted and a Reformer package would pay for a
+        -- Mat class. No name match means no catalog counterpart: left null.
+        (
+          SELECT d.id FROM client_package_definitions d
+          WHERE d.salon_id = ${input.salonId}
+            AND lower(trim(d.name)) = lower(trim(${row.packageName}))
+          LIMIT 1
+        )
       )
       RETURNING id
     ` as { id: string }[];

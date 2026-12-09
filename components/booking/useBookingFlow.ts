@@ -322,6 +322,10 @@ export function useBookingFlow({
     const phoneDigits = clientPhone.replace(/\D/g, '');
     const hasValidEmail = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail);
     const canLookUp = bookingOpen && normalizedName.length >= 2 && (phoneDigits.length >= 7 || hasValidEmail);
+    // Tell the server which class this is, so a package that does not cover it
+    // is not announced as a credit. Only with a single service is the answer
+    // unambiguous; otherwise fall back to the unfiltered lookup.
+    const packageServiceId = selectedServices.length === 1 ? String(selectedServices[0]?.id ?? '') : '';
 
     if (!canLookUp) {
       setPackageLookup({ status: 'idle', package: null });
@@ -338,17 +342,27 @@ export function useBookingFlow({
           method: 'POST',
           headers: requestHeaders,
           signal: controller.signal,
-          body: JSON.stringify({ clientName: normalizedName, clientPhone: clientPhone.trim(), clientEmail: normalizedEmail }),
+          body: JSON.stringify({
+            clientName: normalizedName,
+            clientPhone: clientPhone.trim(),
+            clientEmail: normalizedEmail,
+            serviceId: packageServiceId,
+          }),
         });
         if (!response.ok) throw new Error('Package lookup failed');
         const result = (await response.json()) as {
           package?: ActivePackageLookup['package'];
           exhaustedPackage?: { packageName: string; totalSessions: number; expiresAt: string } | null;
+          uncoveredPackage?: ActivePackageLookup['package'];
         };
         if (controller.signal.aborted) return;
         if (result.package) {
           setPackageLookup({ status: 'found', package: result.package });
           setUsePackage(true);
+        } else if (result.uncoveredPackage) {
+          // Credits exist but not for this class: the booking is paid normally.
+          setPackageLookup({ status: 'uncovered', package: result.uncoveredPackage });
+          setUsePackage(false);
         } else if (result.exhaustedPackage) {
           setPackageLookup({
             status: 'exhausted',
@@ -377,7 +391,9 @@ export function useBookingFlow({
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [api, bookingOpen, clientEmail, clientName, clientPhone, requestHeaders, slugPath]);
+    // selectedServices is memoized, so this re-checks when the chosen class
+    // changes — a package may cover one class but not the next.
+  }, [api, bookingOpen, clientEmail, clientName, clientPhone, requestHeaders, slugPath, selectedServices]);
 
   // Detect each companion's own active package (friends booked in the same
   // slot). Display only — the server independently applies each participant's
@@ -406,12 +422,22 @@ export function useBookingFlow({
         try {
           const response = await fetch(`${api}${slugPath}/package-status`, {
             method: 'POST', headers: requestHeaders, signal: controllers[index].signal,
-            body: JSON.stringify({ clientName: name, clientPhone: person.phone.trim(), clientEmail: email }),
+            body: JSON.stringify({
+              clientName: name,
+              clientPhone: person.phone.trim(),
+              clientEmail: email,
+              serviceId: selectedServices.length === 1 ? String(selectedServices[0]?.id ?? '') : '',
+            }),
           });
           if (!response.ok) throw new Error('Companion package lookup failed');
-          const result = (await response.json()) as { package?: ActivePackageLookup['package'] };
+          const result = (await response.json()) as {
+            package?: ActivePackageLookup['package'];
+            uncoveredPackage?: ActivePackageLookup['package'];
+          };
           if (controllers[index].signal.aborted) return;
-          setAt(result.package ? { status: 'found', package: result.package } : { status: 'not_found', package: null });
+          if (result.package) setAt({ status: 'found', package: result.package });
+          else if (result.uncoveredPackage) setAt({ status: 'uncovered', package: result.uncoveredPackage });
+          else setAt({ status: 'not_found', package: null });
         } catch {
           if (!controllers[index].signal.aborted) setAt({ status: 'error', package: null });
         }

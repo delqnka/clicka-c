@@ -328,6 +328,20 @@ function PackageStatus({
           </p>
         </div>
       ) : null}
+      {status === 'uncovered' && packageInfo ? (
+        <div className="rounded-xl border border-[#FDE68A] bg-[#FFFBEB] px-3 py-2.5 text-[#92400E]" role="status">
+          <p className="text-[13px] font-semibold">
+            {isEnglish
+              ? `Your package „${packageInfo.packageName}“ does not cover this class`
+              : `Пакетът „${packageInfo.packageName}“ не покрива този клас`}
+          </p>
+          <p className="mt-1 text-[12px] leading-snug">
+            {isEnglish
+              ? `You still have ${packageInfo.remainingSessions} credit${packageInfo.remainingSessions === 1 ? '' : 's'} for the classes it includes. No credit will be used — this booking is paid normally.`
+              : `Остават ви ${packageInfo.remainingSessions} кредита за класовете, които включва. Кредит няма да бъде отнет — този час се заплаща нормално.`}
+          </p>
+        </div>
+      ) : null}
       {status === 'not_found' ? (
         <p className="rounded-xl bg-black/[0.035] px-3 py-2.5 text-[12px] leading-snug text-black/60" role="status">
           {isEnglish ? 'No active package for these details — the booking continues normally.' : 'Няма активен пакет по тези данни — резервацията продължава нормално.'}
