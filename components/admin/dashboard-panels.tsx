@@ -9,6 +9,7 @@ import { getClassSlotsForDateWithOverrides, normalizeClassScheduleOverrides, nor
 import type { StaffMember } from '@/lib/staff-members';
 import { formatSalonPrice } from '@/lib/salon-currency';
 import { transliterateBgLatin } from '@/lib/translit';
+import { suggestEmailCorrection } from '@/lib/email-validation';
 import type { Locale } from '@/lib/i18n';
 
 type BookingStatus = BookingRecord['status'];
@@ -103,11 +104,23 @@ type DossierPackage = {
   status: 'active' | 'expired' | 'used';
 };
 
+type DossierEmail = {
+  id: string;
+  email_type: string;
+  status: string;
+  to_email: string | null;
+  error_text: string | null;
+  created_at: string | null;
+  booking_date: string | null;
+  booking_time: string | null;
+};
+
 type ClientDossierState = {
   loading: boolean;
   error?: boolean;
   bookings?: DossierBooking[];
   packages?: DossierPackage[];
+  emailLog?: DossierEmail[];
 };
 
 type BookingsPanelProps = {
@@ -1174,6 +1187,23 @@ export function BookingsPanel({
     () => addClientSearch.trim() && !addDraft?.clientKey ? filteredAddClientOptions.slice(0, 6) : [],
     [addClientSearch, addDraft?.clientKey, filteredAddClientOptions],
   );
+  // The email a known client has used before, matched by phone — so a
+  // mistyped-but-valid address (e.g. ivan@ vs ivana@) can be caught even when
+  // the domain itself is fine. Returns null when phone is unknown or already
+  // matches. Pure client-side over the already-loaded clients list.
+  const knownEmailForPhone = React.useCallback((phone: string, currentEmail: string): string | null => {
+    const key = phone.replace(/\D/g, '').replace(/^(?:00359|359)?0*/, '');
+    if (key.length < 6) return null;
+    const typed = currentEmail.trim().toLowerCase();
+    const match = clients.find((c) => {
+      const e = String(c.email ?? '').trim();
+      if (!e) return false;
+      return String(c.phone ?? '').replace(/\D/g, '').replace(/^(?:00359|359)?0*/, '') === key;
+    });
+    const known = match?.email?.trim() ?? '';
+    if (!known || known.toLowerCase() === typed) return null;
+    return known;
+  }, [clients]);
   const mobileDialogBottomGap = 'calc(88px + env(safe-area-inset-bottom, 0px))';
   const dialogOverlayStyle = (zIndex: number, background: string): CSSProperties => ({
     position: 'fixed',
@@ -1669,12 +1699,44 @@ export function BookingsPanel({
                 placeholder={isEn ? 'Phone' : 'Телефон'}
                 style={inp}
               />
-              <input
-                value={addDraft.clientEmail}
-                onChange={(event) => setAddDraft((prev) => prev ? { ...prev, clientKey: '', clientEmail: event.target.value } : prev)}
-                placeholder={isEn ? 'Email optional' : 'Имейл по желание'}
-                style={inp}
-              />
+              <div>
+                <input
+                  value={addDraft.clientEmail}
+                  onChange={(event) => setAddDraft((prev) => prev ? { ...prev, clientKey: '', clientEmail: event.target.value } : prev)}
+                  placeholder={isEn ? 'Email optional' : 'Имейл по желание'}
+                  style={inp}
+                />
+                {(() => {
+                  const typo = suggestEmailCorrection(addDraft.clientEmail);
+                  const known = typo ? null : knownEmailForPhone(addDraft.clientPhone, addDraft.clientEmail);
+                  const fix = typo ?? known;
+                  if (!fix) return null;
+                  const label = typo
+                    ? (isEn ? `Did you mean ${fix}? Tap to fix` : `Имахте предвид ${fix}? Натиснете за корекция`)
+                    : (isEn ? `This client usually uses ${fix}. Tap to use it` : `Този клиент обикновено ползва ${fix}. Натиснете, за да го сложите`);
+                  return (
+                    <button
+                      type="button"
+                      onClick={() => setAddDraft((prev) => prev ? { ...prev, clientEmail: fix } : prev)}
+                      style={{
+                        display: 'block',
+                        marginTop: 5,
+                        padding: 0,
+                        background: 'none',
+                        border: 'none',
+                        color: typo ? '#B91C1C' : '#B45309',
+                        fontSize: 12,
+                        fontWeight: 600,
+                        textAlign: 'left',
+                        cursor: 'pointer',
+                        lineHeight: 1.3,
+                      }}
+                    >
+                      {label}
+                    </button>
+                  );
+                })()}
+              </div>
               <select
                 value={addDraft.bookingQuantity}
                 onChange={(event) => setAddDraft((prev) => prev ? { ...prev, bookingQuantity: Number(event.target.value) } : prev)}
@@ -1811,6 +1873,24 @@ export function BookingsPanel({
               <label style={{ display: 'grid', gap: 5, fontSize: 12, fontWeight: 800, color: '#111' }}>
                 {isEn ? 'Email' : 'Имейл'}
                 <input value={editDraft.clientEmail} onChange={(event) => setEditDraft((draft) => draft ? { ...draft, clientEmail: event.target.value } : draft)} placeholder={isEn ? 'Email' : 'Имейл'} style={inp} />
+                {(() => {
+                  const typo = suggestEmailCorrection(editDraft.clientEmail);
+                  const known = typo ? null : knownEmailForPhone(editDraft.clientPhone, editDraft.clientEmail);
+                  const fix = typo ?? known;
+                  if (!fix) return null;
+                  const label = typo
+                    ? (isEn ? `Did you mean ${fix}? Tap to fix` : `Имахте предвид ${fix}? Натиснете за корекция`)
+                    : (isEn ? `This client usually uses ${fix}. Tap to use it` : `Този клиент обикновено ползва ${fix}. Натиснете, за да го сложите`);
+                  return (
+                    <button
+                      type="button"
+                      onClick={() => setEditDraft((draft) => draft ? { ...draft, clientEmail: fix } : draft)}
+                      style={{ padding: 0, background: 'none', border: 'none', color: typo ? '#B91C1C' : '#B45309', fontSize: 12, fontWeight: 600, textAlign: 'left', cursor: 'pointer', lineHeight: 1.3 }}
+                    >
+                      {label}
+                    </button>
+                  );
+                })()}
               </label>
               <label style={{ display: 'grid', gap: 5, fontSize: 12, fontWeight: 800, color: '#111' }}>
                 {isEn ? 'Status' : 'Статус'}
@@ -3486,8 +3566,8 @@ export function ClientsPanel({
         body: JSON.stringify({ slug, name: client.name, phone: client.phone, email: client.email }),
       });
       if (!res.ok) throw new Error('history failed');
-      const data = (await res.json()) as { bookings?: DossierBooking[]; packages?: DossierPackage[] };
-      setDossierByKey((prev) => ({ ...prev, [client.key]: { loading: false, bookings: data.bookings ?? [], packages: data.packages ?? [] } }));
+      const data = (await res.json()) as { bookings?: DossierBooking[]; packages?: DossierPackage[]; emailLog?: DossierEmail[] };
+      setDossierByKey((prev) => ({ ...prev, [client.key]: { loading: false, bookings: data.bookings ?? [], packages: data.packages ?? [], emailLog: data.emailLog ?? [] } }));
     } catch {
       // Keep stale data visible on a failed refetch; only show an error on first load.
       setDossierByKey((prev) => {
@@ -4390,6 +4470,47 @@ export function ClientsPanel({
                           </div>
                         </div>
                       ) : null}
+                      {(() => {
+                        const log = state.emailLog ?? [];
+                        const typeLabel = (t: string) => {
+                          const map: Record<string, [string, string]> = {
+                            confirmation: ['Confirmation', 'Потвърждение'],
+                            reminder: ['Reminder', 'Напомняне'],
+                            cancellation: ['Cancellation', 'Отказ'],
+                            notification: ['Notification', 'Известие'],
+                          };
+                          const pair = map[t];
+                          return pair ? (isEn ? pair[0] : pair[1]) : t;
+                        };
+                        const fmtDateTime = (d: string | null) =>
+                          d ? new Date(d).toLocaleString(isEn ? 'en-US' : 'bg-BG', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '—';
+                        return (
+                          <div>
+                            <p style={{ margin: 0, fontSize: 12, fontWeight: 800 }}>{isEn ? `Emails (${log.length})` : `Имейли (${log.length})`}</p>
+                            {log.length ? (
+                              <div style={{ display: 'grid', gap: 4, marginTop: 4 }}>
+                                {log.map((e) => {
+                                  const ok = e.status === 'sent';
+                                  return (
+                                    <div key={e.id} style={{ fontSize: 12, display: 'flex', justifyContent: 'space-between', gap: 8 }}>
+                                      <span style={{ minWidth: 0, overflowWrap: 'anywhere' }}>
+                                        <strong>{typeLabel(e.email_type)}</strong> · {fmtDateTime(e.created_at)}
+                                        {e.to_email ? <span style={{ color: T.subtle }}>{` · ${e.to_email}`}</span> : null}
+                                        {!ok && e.error_text ? <span style={{ display: 'block', marginTop: 1, color: '#B91C1C' }}>{e.error_text}</span> : null}
+                                      </span>
+                                      <span style={{ flexShrink: 0, fontWeight: 700, whiteSpace: 'nowrap', color: ok ? '#047857' : '#B91C1C' }}>
+                                        {ok ? (isEn ? '✓ sent' : '✓ изпратен') : (isEn ? '✗ failed' : '✗ грешка')}
+                                      </span>
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            ) : (
+                              <p style={{ margin: '4px 0 0', fontSize: 12, color: T.muted }}>{isEn ? 'No emails logged yet' : 'Още няма записани имейли'}</p>
+                            )}
+                          </div>
+                        );
+                      })()}
                     </div>
                   );
                 })()}

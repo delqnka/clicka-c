@@ -7,6 +7,7 @@ import {
   insertBookingIfNoOverlap,
 } from '@/lib/booking-insert';
 import { dispatchBookingNotifications } from '@/lib/booking-notifications';
+import { inspectEmail, normalizeEmail } from '@/lib/email-validation';
 import {
   formatLegacyDateDMY,
   isCancelledStatus,
@@ -499,10 +500,23 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  const normalizedClientEmail = String(clientEmail ?? '').trim().toLowerCase();
-  const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-  if (normalizedClientEmail && !emailPattern.test(normalizedClientEmail)) {
-    return NextResponse.json({ error: 'Моля, въведете валиден имейл адрес.' }, { status: 400 });
+  const normalizedClientEmail = normalizeEmail(clientEmail);
+  if (normalizedClientEmail) {
+    const emailCheck = inspectEmail(normalizedClientEmail);
+    if (emailCheck.status === 'invalid') {
+      return NextResponse.json({ error: 'Моля, въведете валиден имейл адрес.' }, { status: 400 });
+    }
+    if (emailCheck.status === 'likely_typo') {
+      // Domain is a typo (e.g. gmail.bg) → the confirmation would silently
+      // bounce. Reject with the corrected address so it can be fixed on the spot.
+      return NextResponse.json(
+        {
+          error: `Имейл адресът изглежда сгрешен и писмото няма да бъде доставено. Имахте предвид ${emailCheck.suggestion}?`,
+          suggestedEmail: emailCheck.suggestion,
+        },
+        { status: 400 },
+      );
+    }
   }
 
   const salonId = String((resolved.salon as Record<string, unknown>).salon_id ?? '');
@@ -983,6 +997,25 @@ export async function PATCH(request: NextRequest) {
   const hasDate = typeof body.date === 'string';
   const hasTime = typeof body.time === 'string';
   const hasNotes = body.notes !== undefined;
+
+  if (hasClientEmail) {
+    const emailForCheck = normalizeEmail(body.clientEmail);
+    if (emailForCheck) {
+      const emailCheck = inspectEmail(emailForCheck);
+      if (emailCheck.status === 'invalid') {
+        return NextResponse.json({ error: 'Моля, въведете валиден имейл адрес.' }, { status: 400 });
+      }
+      if (emailCheck.status === 'likely_typo') {
+        return NextResponse.json(
+          {
+            error: `Имейл адресът изглежда сгрешен и писмото няма да бъде доставено. Имахте предвид ${emailCheck.suggestion}?`,
+            suggestedEmail: emailCheck.suggestion,
+          },
+          { status: 400 },
+        );
+      }
+    }
+  }
 
   if (hasServiceName) {
     const salonServiceRows = await sql`

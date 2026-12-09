@@ -9,6 +9,7 @@ import { tryDecryptSecret } from '@/lib/encryption';
 import { resolveSalonLocale, toLocaleTag } from '@/lib/salon-locale';
 import type { Locale } from '@/lib/i18n';
 import { mergeEmailRecipients } from '@/lib/notification-emails';
+import { logEmailSend } from '@/lib/email-log';
 import {
   shouldUseResetBodyCancellationPolicy,
   shortResetBodyCancellationPolicySummary,
@@ -118,12 +119,12 @@ async function sendResendWithRetry(
   payload: Parameters<Resend['emails']['send']>[0],
   attempts = 4,
   client: Resend | null = resend,
-) {
-  if (!client) return;
+): Promise<{ id?: string } | undefined> {
+  if (!client) return undefined;
   let lastError: unknown;
   for (let attempt = 0; attempt < attempts; attempt++) {
-    const { error } = await client.emails.send(payload);
-    if (!error) return;
+    const { data, error } = await client.emails.send(payload);
+    if (!error) return data ?? undefined;
     lastError = error;
     const message = String((error as { message?: string }).message ?? error).toLowerCase();
     const retryable =
@@ -803,7 +804,9 @@ export async function sendBookingConfirmation(
     ) : '',
     renderHtmlRow(isEn ? 'Cancellation policy' : 'Политика при отказ', bookingCancellationPolicyCopy(booking)),
   ].join('');
-  await sendResendWithRetry({
+  let confirmationResult: { id?: string } | undefined;
+  try {
+    confirmationResult = await sendResendWithRetry({
     from,
     to: clientEmail,
     reply_to: booking.salonEmail || undefined,
@@ -862,7 +865,12 @@ export async function sendBookingConfirmation(
         </p>`}
       </div>
     `,
-  }, 4, client);
+    }, 4, client);
+    await logEmailSend({ salonId: booking.salonId, bookingId: booking.bookingId, toEmail: clientEmail, type: 'confirmation', status: 'sent', providerMessageId: confirmationResult?.id });
+  } catch (err) {
+    await logEmailSend({ salonId: booking.salonId, bookingId: booking.bookingId, toEmail: clientEmail, type: 'confirmation', status: 'error', error: err });
+    throw err;
+  }
 }
 
 export async function sendBookingReminder(
@@ -885,7 +893,9 @@ export async function sendBookingReminder(
     booking.salonAddress ? renderRow(isEn ? 'Address' : 'Адрес', booking.salonAddress) : '',
   ].join('');
 
-  await sendResendWithRetry({
+  let reminderResult: { id?: string } | undefined;
+  try {
+    reminderResult = await sendResendWithRetry({
     from,
     to: clientEmail,
     reply_to: booking.salonEmail || undefined,
@@ -911,5 +921,10 @@ export async function sendBookingReminder(
         </p>
       </div>
     `,
-  }, 4, client);
+    }, 4, client);
+    await logEmailSend({ salonId: booking.salonId, bookingId: booking.bookingId, toEmail: clientEmail, type: 'reminder', status: 'sent', providerMessageId: reminderResult?.id });
+  } catch (err) {
+    await logEmailSend({ salonId: booking.salonId, bookingId: booking.bookingId, toEmail: clientEmail, type: 'reminder', status: 'error', error: err });
+    throw err;
+  }
 }

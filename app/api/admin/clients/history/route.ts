@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { sql } from '@/lib/db';
 import { requireAdminRequestAccess } from '@/lib/admin-auth';
 import { ensureClientPackagesSchema } from '@/lib/client-packages';
+import { ensureEmailLogSchema } from '@/lib/ensure-email-log-schema';
 import { normalizePhoneForMatch } from '@/lib/salon-clients';
 
 /**
@@ -25,6 +26,7 @@ export async function POST(request: NextRequest) {
   }
 
   await ensureClientPackagesSchema();
+  await ensureEmailLogSchema();
 
   const bookings = await sql`
     SELECT
@@ -75,5 +77,39 @@ export async function POST(request: NextRequest) {
     ORDER BY cp.purchased_at DESC, cp.created_at DESC
   `;
 
-  return NextResponse.json({ bookings, packages });
+  // Outbound email log for this client — matched by recipient address or by any
+  // of their bookings — so the studio can see whether confirmations/reminders
+  // actually went out. Read-only, newest first.
+  const emailLog = await sql`
+    SELECT
+      el.id::text AS id,
+      el.email_type,
+      el.status,
+      el.to_email,
+      el.error_text,
+      el.created_at::text AS created_at,
+      el.booking_id,
+      b.date::text AS booking_date,
+      b.time AS booking_time
+    FROM email_log el
+    LEFT JOIN bookings b ON b.id::text = el.booking_id
+    WHERE el.salon_id = ${salonId}
+      AND (
+        (${email} <> '' AND lower(trim(coalesce(el.to_email, ''))) = ${email})
+        OR el.booking_id IN (
+          SELECT b2.id::text
+          FROM bookings b2
+          WHERE b2.salon_id = ${salonId}
+            AND (
+              (${email} <> '' AND lower(trim(coalesce(b2.client_email, ''))) = ${email})
+              OR (${phoneDigits} <> '' AND regexp_replace(regexp_replace(coalesce(b2.client_phone, ''), '\\D', '', 'g'), '^(?:00359|359)?0*', '') = ${phoneDigits})
+              OR (${name} <> '' AND lower(trim(coalesce(b2.client_name, ''))) = lower(${name}))
+            )
+        )
+      )
+    ORDER BY el.created_at DESC
+    LIMIT 50
+  `;
+
+  return NextResponse.json({ bookings, packages, emailLog });
 }
