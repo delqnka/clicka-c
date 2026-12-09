@@ -219,6 +219,23 @@ export function classSlotMatchesOverrideOriginal(
   );
 }
 
+/**
+ * The recurring slot an override replaces. Looked up on the override's ORIGINAL
+ * date, so it is found even when the class was moved to another day.
+ */
+function findOverrideOriginSlot(
+  schedule: BookingClassSchedule,
+  override: ClassScheduleOverride,
+): BookingClassSlot | null {
+  const slots = getClassSlotsForDate(schedule, override.originalDate);
+  return slots.find((slot) => classSlotMatchesOverrideOriginal(slot, override))
+    ?? slots.find((slot) => (
+      slot.start === override.originalTime
+      && normalizeTrainerName(slot.className ?? '') === normalizeTrainerName(override.originalClassName)
+    ))
+    ?? null;
+}
+
 export function getClassSlotsForDateWithOverrides(
   schedule: BookingClassSchedule,
   date: string,
@@ -252,16 +269,28 @@ export function getClassSlotsForDateWithOverrides(
   const withoutOriginals = base.filter((_, index) => !consumedBaseSlots.has(index));
   const inserted = overrides
     .filter((override) => override.date === date && !override.isCancelled)
-    .map((override): BookingClassSlot => ({
-      start: override.start,
-      end: override.end,
-      ...(override.serviceId ? { serviceId: override.serviceId } : {}),
-      ...(override.className ? { className: override.className } : {}),
-      trainer: override.trainer,
-      capacity: override.capacity,
-      ...(override.price != null ? { price: override.price } : {}),
-      ...(override.note ? { note: override.note } : {}),
-    }));
+    .map((override): BookingClassSlot => {
+      // Overrides saved before the service was recorded carry no serviceId, and
+      // an occurrence that loses it cannot be matched against a package. Inherit
+      // it from the recurring slot this override replaces — but only when the
+      // class was not renamed, since a renamed class is a different service.
+      const origin = override.serviceId ? null : findOverrideOriginSlot(schedule, override);
+      const keptSameClass = !override.className
+        || !origin?.className
+        || normalizeTrainerName(origin.className) === normalizeTrainerName(override.className);
+      const serviceId = override.serviceId || (keptSameClass ? origin?.serviceId ?? '' : '');
+      const className = override.className || origin?.className || '';
+      return {
+        start: override.start,
+        end: override.end,
+        ...(serviceId ? { serviceId } : {}),
+        ...(className ? { className } : {}),
+        trainer: override.trainer,
+        capacity: override.capacity,
+        ...(override.price != null ? { price: override.price } : {}),
+        ...(override.note ? { note: override.note } : {}),
+      };
+    });
   return [...withoutOriginals, ...inserted].sort((a, b) => timeToMinutes(a.start) - timeToMinutes(b.start));
 }
 

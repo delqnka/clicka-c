@@ -537,6 +537,8 @@ type TimelineRow = {
   time: string;
   endTime?: string;
   className?: string;
+  /** The class's catalogue service, carried so an edit cannot drop it. */
+  serviceId?: string;
   trainer?: string;
   capacity?: number;
   rows: BookingRecord[];
@@ -640,6 +642,7 @@ function buildDailyTimelineRows({
       time: classSlot.start,
       endTime: classSlot.end,
       className: classSlot.className,
+      serviceId: classSlot.serviceId,
       trainer: classSlot.trainer,
       capacity: classSlot.capacity,
       price: classSlot.price,
@@ -1037,6 +1040,7 @@ export function BookingsPanel({
     end: string;
     duration: number;
     className: string;
+    serviceId: string;
     trainer: string;
     capacity: number;
     price: string;
@@ -1265,6 +1269,9 @@ export function BookingsPanel({
       end,
       duration: startMin != null && endMin != null && endMin > startMin ? endMin - startMin : 50,
       className: slot.className ?? '',
+      // Carry the class's service through the edit. Without it the saved
+      // occurrence has no service and no package can be matched to it.
+      serviceId: slot.serviceId ?? '',
       trainer: slot.trainer ?? '',
       capacity: Math.max(1, Number(slot.capacity ?? 1) || 1),
       price: slot.price == null ? '' : String(slot.price),
@@ -1284,6 +1291,7 @@ export function BookingsPanel({
       start: classDraft.start,
       end: classDraft.end,
       className: classDraft.className.trim(),
+      serviceId: classDraft.serviceId?.trim() || undefined,
       trainer: classDraft.trainer.trim(),
       capacity: Math.max(1, Math.round(Number(classDraft.capacity) || 1)),
       price: classDraft.price.trim() ? Number(classDraft.price) : undefined,
