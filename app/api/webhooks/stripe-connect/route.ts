@@ -129,6 +129,9 @@ export async function POST(request: NextRequest) {
             price: session.amount_total != null ? session.amount_total / 100 : pkgDef.price,
             validityDays: pkgDef.validityDays,
             source: 'online',
+            // Keep the catalog link: it carries which services the package
+            // covers, and without it the package pays for every class.
+            packageDefinitionId: pkgDef.id,
             stripeCheckoutSessionId: session.id,
           });
 

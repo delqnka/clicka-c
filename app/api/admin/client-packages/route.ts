@@ -37,14 +37,31 @@ export async function POST(request: NextRequest) {
   if (packageDefinitionId && !definition) {
     return NextResponse.json({ error: 'Избраният пакет не съществува.' }, { status: 400 });
   }
-  const totalSessions = definition ? definition.totalSessions : Math.round(Number(body.totalSessions) || 0);
+  // The catalog entry is what says which services a package covers. A package
+  // created without one counts as covering everything, so a Reformer package
+  // would spend a credit on a Mat class. Enforced here, not only in the form,
+  // so an older open tab cannot create one either.
+  if (!definition) {
+    return NextResponse.json(
+      {
+        error: 'Изберете пакет от каталога. Пакет без каталожен запис важи за всички услуги и би отнел кредит за клас, който не покрива. Ако пакетът е нов, създайте го първо в „Пакети“.',
+      },
+      { status: 400 },
+    );
+  }
+  // Credits and price come from the catalog entry, never from the form: the
+  // two must not be able to drift apart.
+  const totalSessions = definition.totalSessions;
   const usedSessions = Math.max(0, Math.round(Number(body.usedSessions ?? 0) || 0));
-  const price = definition ? definition.price : body.price ?? null;
+  const price = definition.price;
   if (!clientName || totalSessions < 1) {
     return NextResponse.json({ error: 'Изберете клиент и въведете поне 1 кредит.' }, { status: 400 });
   }
   if (price == null) {
-    return NextResponse.json({ error: 'За нов пакет въведете реална цена или изберете създаден пакет.' }, { status: 400 });
+    return NextResponse.json(
+      { error: `Пакетът „${definition.name}“ няма цена в каталога. Допълнете я в „Пакети“ и опитайте отново.` },
+      { status: 400 },
+    );
   }
   if (usedSessions > totalSessions) {
     return NextResponse.json({ error: 'Използваните кредити не могат да са повече от общите.' }, { status: 400 });
@@ -55,15 +72,15 @@ export async function POST(request: NextRequest) {
     clientName,
     clientPhone: body.clientPhone,
     clientEmail: body.clientEmail,
-    packageName: definition?.name ?? body.packageName,
+    packageName: definition.name,
     totalSessions,
     usedSessions,
     price,
     validFrom: body.validFrom,
     validTo: body.validTo,
-    validityDays: definition?.validityDays ?? body.validityDays,
+    validityDays: definition.validityDays,
     source: 'admin',
-    packageDefinitionId: definition?.id ?? null,
+    packageDefinitionId: definition.id,
   });
 
   const clientEmail = body.clientEmail?.trim().toLowerCase() || '';

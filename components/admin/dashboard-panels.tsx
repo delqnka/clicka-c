@@ -3772,6 +3772,14 @@ export function ClientsPanel({
     if (!client) return;
     const totalSessions = Math.max(1, Math.round(Number(activationDraft.totalSessions) || 0));
     const usedSessions = Math.max(0, Math.round(Number(activationDraft.usedSessions) || 0));
+    // A new package must come from the catalogue: that entry is what records
+    // which classes it covers. Without it the package would pay for any class.
+    if (activationDraft.mode === 'create' && !activationDraft.packageDefinitionId) {
+      setActivationError(isEn
+        ? 'Choose a package from the catalogue. Create one under “Packages” first if it is new.'
+        : 'Изберете пакет от каталога. Ако пакетът е нов, създайте го първо в „Пакети“.');
+      return;
+    }
     if (!activationDraft.packageName.trim() || totalSessions < 1) {
       setActivationError(isEn ? 'Package name and credits are required.' : 'Име на пакет и кредити са задължителни.');
       return;
@@ -3906,30 +3914,42 @@ export function ClientsPanel({
           </div>
 
           <div style={{ padding: isMobile ? '0 18px 18px' : '0 20px 20px', display: 'grid', gap: 12 }}>
+          {/* The catalog entry carries which services the package covers, so a
+              package is always created from one. A hand-typed package would
+              cover every class and spend a credit on one it should not. */}
           {activationDraft.mode === 'create' && packageDefinitions.length > 0 ? (
             <label style={{ display: 'grid', gap: 5, fontSize: 12, fontWeight: 800, color: '#111' }}>
-              {isEn ? 'Use saved package' : 'Избери създаден пакет'}
+              {isEn ? 'Package from the catalogue' : 'Пакет от каталога'}
               <select
                 value={activationDraft.packageDefinitionId}
                 onChange={(event) => applyPackageDefinition(event.target.value)}
                 style={{ border: `1px solid ${T.border}`, borderRadius: 10, padding: '10px 11px', fontSize: 13, color: '#111', background: '#fff' }}
               >
-                <option value="">{isEn ? 'Manual package' : 'Ръчен пакет'}</option>
                 {packageDefinitions.map((pkg) => (
                   <option key={pkg.id} value={pkg.id}>{pkg.name}</option>
                 ))}
               </select>
             </label>
           ) : null}
+          {activationDraft.mode === 'create' && packageDefinitions.length === 0 ? (
+            <p style={{ margin: 0, borderRadius: 10, background: '#FFFBEB', border: '1px solid #FDE68A', color: '#92400E', padding: '10px 11px', fontSize: 12.5, fontWeight: 700, lineHeight: 1.45 }}>
+              {isEn
+                ? 'No packages in the catalogue yet. Create one under “Packages” first — it defines which classes the package covers.'
+                : 'Още няма пакети в каталога. Създайте пакет в „Пакети“ — там се задава за кои класове важи.'}
+            </p>
+          ) : null}
 
           <div style={{ display: 'grid', gridTemplateColumns: isMobile ? '1fr' : '1fr 1fr', gap: 10 }}>
             <label style={{ display: 'grid', gap: 5, fontSize: 12, fontWeight: 800, color: '#111' }}>
               {isEn ? 'Package name' : 'Име на пакет'}
-              <input value={activationDraft.packageName} onChange={(event) => setActivationDraft((draft) => draft ? { ...draft, packageName: event.target.value } : draft)} style={{ border: `1px solid ${T.border}`, borderRadius: 10, padding: '10px 11px', fontSize: 13, color: '#111' }} />
+              {/* Name, credits and price follow the catalogue entry when
+                  creating: the server takes them from there, so an editable
+                  field would only show a value that is about to be ignored. */}
+              <input value={activationDraft.packageName} readOnly={activationDraft.mode === 'create'} onChange={(event) => setActivationDraft((draft) => draft ? { ...draft, packageName: event.target.value } : draft)} style={{ border: `1px solid ${T.border}`, borderRadius: 10, padding: '10px 11px', fontSize: 13, color: '#111', background: activationDraft.mode === 'create' ? '#F6F7F8' : '#fff' }} />
             </label>
             <label style={{ display: 'grid', gap: 5, fontSize: 12, fontWeight: 800, color: '#111' }}>
               {isEn ? 'Total credits' : 'Общо кредити'}
-              <input value={activationDraft.totalSessions} onChange={(event) => setActivationDraft((draft) => draft ? { ...draft, totalSessions: event.target.value } : draft)} inputMode="numeric" style={{ border: `1px solid ${T.border}`, borderRadius: 10, padding: '10px 11px', fontSize: 13, color: '#111' }} />
+              <input value={activationDraft.totalSessions} readOnly={activationDraft.mode === 'create'} onChange={(event) => setActivationDraft((draft) => draft ? { ...draft, totalSessions: event.target.value } : draft)} inputMode="numeric" style={{ border: `1px solid ${T.border}`, borderRadius: 10, padding: '10px 11px', fontSize: 13, color: '#111', background: activationDraft.mode === 'create' ? '#F6F7F8' : '#fff' }} />
             </label>
             <label style={{ display: 'grid', gap: 5, fontSize: 12, fontWeight: 800, color: '#111' }}>
               {isEn ? 'Already used credits' : 'Вече използвани кредити'}
@@ -3937,7 +3957,7 @@ export function ClientsPanel({
             </label>
             <label style={{ display: 'grid', gap: 5, fontSize: 12, fontWeight: 800, color: '#111' }}>
               {isEn ? 'Price' : 'Цена'}
-              <input value={activationDraft.price} onChange={(event) => setActivationDraft((draft) => draft ? { ...draft, price: event.target.value } : draft)} inputMode="decimal" style={{ border: `1px solid ${T.border}`, borderRadius: 10, padding: '10px 11px', fontSize: 13, color: '#111' }} />
+              <input value={activationDraft.price} readOnly={activationDraft.mode === 'create'} onChange={(event) => setActivationDraft((draft) => draft ? { ...draft, price: event.target.value } : draft)} inputMode="decimal" style={{ border: `1px solid ${T.border}`, borderRadius: 10, padding: '10px 11px', fontSize: 13, color: '#111', background: activationDraft.mode === 'create' ? '#F6F7F8' : '#fff' }} />
             </label>
             {activationDraft.mode === 'create' ? (
               <label style={{ display: 'grid', gap: 5, fontSize: 12, fontWeight: 800, color: '#111' }}>
