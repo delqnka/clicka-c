@@ -762,3 +762,86 @@ export async function restorePackageCreditForBooking(input: { salonId: string; b
     expiresAt: String(row.expires_at ?? ''),
   };
 }
+
+/**
+ * Detects the double count behind the Tsvetina Shopova case (Dec 2026): a
+ * package was entered with "used" credits typed in by hand, and then credits
+ * were also applied to the very reservations those hand-typed credits stood
+ * for. Each class was counted twice and the package ran out after two visits.
+ *
+ * The signal is a reservation that already existed when the package was
+ * entered, applied to a package that started with an `initial_balance`. Such a
+ * reservation is exactly what an owner tends to pre-count. It is not always a
+ * mistake (the typed credits may be for classes outside the system), so the
+ * caller asks the owner to confirm instead of refusing.
+ *
+ * With no `packageId` every active package of the client is considered, so
+ * the warning may cover a package the automatic pick would not have used. That
+ * is a harmless extra question, never a missed one.
+ */
+export async function findInitialBalanceOverlap(input: {
+  salonId: string;
+  bookingId: string;
+  packageId?: string | null;
+  clientName: string;
+  clientPhone?: string | null;
+  clientEmail?: string | null;
+}): Promise<{
+  packageName: string;
+  initialUsed: number;
+  packageCreatedAt: string;
+  bookingCreatedAt: string;
+} | null> {
+  await ensureClientPackagesSchema();
+  const email = input.clientEmail?.trim().toLowerCase() || '';
+  const phoneDigits = normalizePhoneForMatch(input.clientPhone);
+  const name = input.clientName.trim();
+  const packageId = input.packageId?.trim() || null;
+
+  const rows = await sql`
+    SELECT cp.package_name,
+      init.initial_used,
+      cp.created_at::text AS package_created_at,
+      b.created_at::text AS booking_created_at
+    FROM client_packages cp
+    JOIN LATERAL (
+      SELECT COALESCE(SUM(a.used_sessions_delta), 0)::int AS initial_used
+      FROM client_package_adjustments a
+      WHERE a.package_id = cp.id AND a.reason = 'initial_balance'
+    ) init ON init.initial_used > 0
+    JOIN bookings b
+      ON CAST(b.id AS text) = ${input.bookingId}
+     AND b.salon_id = cp.salon_id
+    WHERE cp.salon_id = ${input.salonId}
+      AND cp.expires_at >= CURRENT_DATE
+      AND cp.used_sessions < cp.total_sessions
+      -- The reservation existed before the package was entered.
+      AND b.created_at < cp.created_at
+      AND (
+        (${packageId}::uuid IS NOT NULL AND cp.id = ${packageId}::uuid)
+        OR (
+          ${packageId}::uuid IS NULL
+          AND (
+            (${email} <> '' AND lower(trim(coalesce(cp.client_email, ''))) = ${email})
+            OR (${phoneDigits} <> '' AND regexp_replace(regexp_replace(coalesce(cp.client_phone, ''), '\\D', '', 'g'), '^(?:00359|359)?0*', '') = ${phoneDigits})
+            OR lower(trim(cp.client_name)) = lower(trim(${name}))
+          )
+        )
+      )
+    ORDER BY cp.expires_at ASC, cp.created_at ASC
+    LIMIT 1
+  ` as {
+    package_name: string;
+    initial_used: number;
+    package_created_at: string;
+    booking_created_at: string;
+  }[];
+  const row = rows[0];
+  if (!row) return null;
+  return {
+    packageName: String(row.package_name ?? ''),
+    initialUsed: Number(row.initial_used) || 0,
+    packageCreatedAt: String(row.package_created_at ?? ''),
+    bookingCreatedAt: String(row.booking_created_at ?? ''),
+  };
+}

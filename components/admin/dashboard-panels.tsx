@@ -11,6 +11,7 @@ import { formatSalonPrice } from '@/lib/salon-currency';
 import { transliterateBgLatin } from '@/lib/translit';
 import { suggestEmailCorrection } from '@/lib/email-validation';
 import type { Locale } from '@/lib/i18n';
+import { postPackageCredit } from '@/lib/package-credit-client';
 
 type BookingStatus = BookingRecord['status'];
 type BookingGroupKey = 'upcoming' | 'past' | 'completed' | 'cancelled';
@@ -3627,11 +3628,8 @@ export function ClientsPanel({
     setApplyingCreditFor(bookingId);
     setCreditPickerError('');
     try {
-      const res = await fetch(`/api/bookings/package-credit?slug=${encodeURIComponent(slug)}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ bookingId, packageId: client.activePackage.id }),
-      });
+      const res = await postPackageCredit(slug, { bookingId, packageId: client.activePackage.id });
+      if (!res) return;
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || (isEn ? 'Could not apply the credit.' : 'Кредитът не можа да се приложи.'));
       await loadDossier(client);
@@ -3985,6 +3983,16 @@ export function ClientsPanel({
             <label style={{ display: 'grid', gap: 5, fontSize: 12, fontWeight: 800, color: '#111' }}>
               {isEn ? 'Already used credits' : 'Вече използвани кредити'}
               <input value={activationDraft.usedSessions} onChange={(event) => setActivationDraft((draft) => draft ? { ...draft, usedSessions: event.target.value } : draft)} inputMode="numeric" style={{ border: `1px solid ${T.border}`, borderRadius: 10, padding: '10px 11px', fontSize: 13, color: '#111' }} />
+              {activationDraft.mode === 'create' ? (
+                // Typing credits here AND applying credits to the same booked
+                // classes counts each class twice (the Dec 2026 case). Say so
+                // where the number is typed, not after the package runs out.
+                <span style={{ fontSize: 11, fontWeight: 500, color: '#6b7280', lineHeight: 1.4 }}>
+                  {isEn
+                    ? 'Only for classes taken outside the system. For classes already booked here, leave 0 and apply a credit to each class instead — otherwise they are counted twice.'
+                    : 'Само за часове, ползвани извън системата. За часове, които вече са резервирани тук, остави 0 и приложи кредит към всеки час — иначе ще се броят два пъти.'}
+                </span>
+              ) : null}
             </label>
             <label style={{ display: 'grid', gap: 5, fontSize: 12, fontWeight: 800, color: '#111' }}>
               {isEn ? 'Price' : 'Цена'}

@@ -78,6 +78,7 @@ import { T, tokens, BOOKING_STATUS_PALETTE } from '@/lib/admin-theme';
 import { AdminHeader } from '@/components/admin/AdminHeader';
 import { MobileBottomNav } from '@/components/admin/MobileBottomNav';
 import type { AdminBookingInput, AdminBookingUpdate } from '@/components/admin/dashboard-panels';
+import { postPackageCredit } from '@/lib/package-credit-client';
 const AdminSidebar = dynamic(
   () => import('@/components/admin/AdminSidebar').then((m) => m.AdminSidebar),
   { ssr: false }
@@ -1732,11 +1733,8 @@ export default function AdminDashboardClient({
   }
 
   async function applyPackageCredit(bookingId: string) {
-    const res = await fetch(`/api/bookings/package-credit?slug=${encodeURIComponent(slug)}`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ bookingId }),
-    });
+    const res = await postPackageCredit(slug, { bookingId });
+    if (!res) return;
     await guardResponse(res);
     await loadBookings();
     setNotice(locale === 'en' ? 'One package credit was used for this booking.' : 'За резервацията е използван 1 кредит от пакета.');

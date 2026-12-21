@@ -7,6 +7,7 @@ import { AdminSection } from '@/components/admin/admin-ui';
 import type { StaffMember } from '@/lib/staff-members';
 import type { ServiceItem } from '@/lib/salon-services';
 import { type Locale } from '@/lib/i18n';
+import { postPackageCredit } from '@/lib/package-credit-client';
 
 type Props = {
   salonSlug: string;
@@ -187,11 +188,8 @@ function ApplyPackageCreditButton({
     setBusy(true);
     setError(null);
     try {
-      const response = await fetch(`/api/bookings/package-credit?slug=${encodeURIComponent(salonSlug)}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ bookingId: booking.id }),
-      });
+      const response = await postPackageCredit(salonSlug, { bookingId: booking.id });
+      if (!response) return;
       const text = await response.text();
       let data: { error?: string } = {};
       try { data = text ? JSON.parse(text) as { error?: string } : {}; } catch { /* keep status msg */ }
