@@ -12,6 +12,7 @@ import { parseTimeToMinutes } from '@/lib/booking-time';
 import type { BookingCatalogService } from '@/lib/booking-modal-catalog';
 import { I18nProvider } from '@/lib/i18n-react';
 import { resolveSalonLocale, toLocaleTag } from '@/lib/salon-locale';
+import { useOccupiedSlots } from '@/components/booking/useOccupiedSlots';
 
 const SalonBookingModal = dynamic(
   () => import('@/components/salon/SalonBookingModal').then((m) => m.SalonBookingModal),
@@ -86,7 +87,6 @@ export function SalonEmbedBookingView({ pageData }: Props) {
   const [serviceIdxs, setServiceIdxs] = useState<number[]>([]);
   const [selectedDate, setSelectedDate] = useState('');
   const [selectedTime, setSelectedTime] = useState('');
-  const [occupiedByDate, setOccupiedByDate] = useState<Record<string, Array<{ time: string; duration: number; quantity?: number; blocksAll?: boolean }>>>({});
   const [clientName, setClientName] = useState('');
   const [clientPhone, setClientPhone] = useState('');
   const [clientEmail, setClientEmail] = useState('');
@@ -113,29 +113,10 @@ export function SalonEmbedBookingView({ pageData }: Props) {
     setMaxDate(toLocal(max));
   }, []);
 
-  useEffect(() => {
-    if (!selectedDate) return;
-    let cancelled = false;
-    fetch(
-      `/api/bookings?public=1&slug=${encodeURIComponent(salonSlug)}&date=${encodeURIComponent(selectedDate)}`,
-      { cache: 'no-store' },
-    )
-      .then((r) => r.json())
-      .then((d: { occupied?: Array<{ time?: string; duration?: number; quantity?: number; blocksAll?: boolean }> }) => {
-        if (cancelled || !Array.isArray(d.occupied)) return;
-        const occupied = d.occupied
-          .map((x) => ({
-            time: String(x?.time ?? ''),
-            duration: Math.max(5, Number(x?.duration ?? 30) || 30),
-            quantity: Math.max(1, Math.round(Number(x?.quantity ?? 1) || 1)),
-            ...(x?.blocksAll === true ? { blocksAll: true } : {}),
-          }))
-          .filter((x) => x.time.length >= 4);
-        if (!cancelled) setOccupiedByDate((prev) => ({ ...prev, [selectedDate]: occupied }));
-      })
-      .catch(() => {});
-    return () => { cancelled = true; };
-  }, [selectedDate, salonSlug]);
+  const { occupiedByDate, slotsStatus, retrySlots } = useOccupiedSlots({
+    cacheKey: selectedDate,
+    url: `/api/bookings?public=1&slug=${encodeURIComponent(salonSlug)}&date=${encodeURIComponent(selectedDate)}`,
+  });
 
   const selectedServices = useMemo(
     () => serviceIdxs.map((i) => bookingServices[i]).filter((s): s is BookingCatalogService => Boolean(s)),
@@ -253,6 +234,8 @@ export function SalonEmbedBookingView({ pageData }: Props) {
         minDate={minDate}
         maxDate={maxDate}
         timeSlots={timeSlots}
+        slotsStatus={slotsStatus}
+        onRetrySlots={retrySlots}
         paymentType="none"
         isSubmitting={submitting}
         bookingError={bookingError}

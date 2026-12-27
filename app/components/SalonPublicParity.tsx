@@ -20,6 +20,7 @@ import {
   User,
   X,
 } from 'lucide-react';
+import { useOccupiedSlots } from '@/components/booking/useOccupiedSlots';
 import {
   useCallback,
   useEffect,
@@ -678,7 +679,6 @@ export default function SalonPublicParity({
   const [selectedDate, setSelectedDate] = useState('');
   const [selectedTime, setSelectedTime] = useState('');
   const [bookingQuantity, setBookingQuantity] = useState(1);
-  const [occupiedSlotsByDate, setOccupiedSlotsByDate] = useState<Record<string, Array<{ time: string; duration: number; quantity?: number; blocksAll?: boolean }>>>({});
   const [clientName, setClientName] = useState('');
   const [clientPhone, setClientPhone] = useState('');
   const [clientEmail, setClientEmail] = useState('');
@@ -1187,6 +1187,17 @@ export default function SalonPublicParity({
     () => bookingTotalPrice * Math.max(1, bookingQuantity),
     [bookingQuantity, bookingTotalPrice],
   );
+  const {
+    occupiedByDate: occupiedSlotsByDate,
+    setOccupiedByDate: setOccupiedSlotsByDate,
+    slotsStatus,
+    retrySlots,
+  } = useOccupiedSlots({
+    cacheKey: selectedDate && selectedStaffMemberId ? `${selectedDate}:${selectedStaffMemberId}` : selectedDate,
+    url: `/api/bookings?public=1&slug=${encodeURIComponent(salonSlug)}&date=${encodeURIComponent(selectedDate)}${
+      selectedStaffMemberId ? `&staffMemberId=${encodeURIComponent(selectedStaffMemberId)}` : ''
+    }`,
+  });
   const bookingSelectedCapacity = useMemo(() => {
     if (selectedBookingServices.length === 0) return 1;
     return Math.max(
@@ -1286,41 +1297,6 @@ export default function SalonPublicParity({
   const [maxDate, setMaxDate] = useState('');
 
   useEffect(() => {
-    if (!selectedDate) return;
-    let cancelled = false;
-    (async () => {
-      try {
-        const staffParam = selectedStaffMemberId ? `&staffMemberId=${encodeURIComponent(selectedStaffMemberId)}` : '';
-        const res = await fetch(
-          `/api/bookings?public=1&slug=${encodeURIComponent(salonSlug)}&date=${encodeURIComponent(selectedDate)}${staffParam}`,
-          { cache: 'no-store' },
-        );
-        const data = (await res.json().catch(() => ({}))) as {
-          occupied?: Array<{ time?: string; duration?: number; quantity?: number; blocksAll?: boolean }>;
-        };
-        if (!res.ok || cancelled) return;
-        const occupied = Array.isArray(data.occupied)
-          ? data.occupied
-              .map((x) => ({
-                time: String(x?.time ?? ''),
-                duration: Math.max(5, Number(x?.duration ?? 30) || 30),
-                quantity: Math.max(1, Math.round(Number(x?.quantity ?? 1) || 1)),
-                ...(x?.blocksAll === true ? { blocksAll: true } : {}),
-              }))
-              .filter((x) => x.time.length >= 4)
-          : [];
-        const cacheKey = selectedStaffMemberId ? `${selectedDate}:${selectedStaffMemberId}` : selectedDate;
-        if (!cancelled) setOccupiedSlotsByDate((prev) => ({ ...prev, [cacheKey]: occupied }));
-      } catch {
-        if (cancelled) return;
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [salonSlug, selectedDate, selectedStaffMemberId]);
-
-  useEffect(() => {
     const today = new Date();
     setMinDate(toLocalISODate(today));
     const oh = rawSalon?.opening_hours;
@@ -1344,7 +1320,7 @@ export default function SalonPublicParity({
         [cacheKey]: [...day, { time, duration: normalizedDuration, quantity: normalizedQuantity }],
       };
     });
-  }, [selectedStaffMemberId]);
+  }, [selectedStaffMemberId, setOccupiedSlotsByDate]);
 
   async function submitBooking(e: React.FormEvent) {
     e.preventDefault();
@@ -2469,6 +2445,8 @@ export default function SalonPublicParity({
             minDate={minDate}
             maxDate={maxDate}
             timeSlots={timeSlots}
+            slotsStatus={slotsStatus}
+            onRetrySlots={retrySlots}
             paymentType={selectedBookingServices[0]?.payment_type ?? 'none'}
             depositAmount={selectedBookingServices[0]?.deposit_amount}
             cancelPolicyHours={selectedBookingServices[0]?.cancel_policy_hours}
@@ -2524,6 +2502,8 @@ export default function SalonPublicParity({
         minDate={minDate}
         maxDate={maxDate}
         timeSlots={offerTimeSlots}
+        slotsStatus={slotsStatus}
+        onRetrySlots={retrySlots}
         isSubmitting={isSubmitting}
         bookingError={bookingError}
         bookingSuccess={bookingSuccess}

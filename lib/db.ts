@@ -14,13 +14,21 @@ function getDb(): ReturnType<typeof neon> {
   return rawSql;
 }
 
-const MAX_ATTEMPTS = 3;
-const BASE_DELAY_MS = 150;
+// Waits between attempts. Neon marks an error `neon:retryable` when the query
+// never reached the database (e.g. "Couldn't connect to compute node"), so those
+// get a longer window. Other connection errors may hit after a write was
+// already applied, so they keep the short one.
+const SAFE_RETRY_DELAYS_MS = [150, 300, 700, 1200];
+const RETRY_DELAYS_MS = [150, 300];
+
+function isNeonRetryable(err: unknown): boolean {
+  return Boolean(err) && typeof err === 'object' && (err as Record<string, unknown>)['neon:retryable'] === true;
+}
 
 function isRetryable(err: unknown): boolean {
   if (!err || typeof err !== 'object') return false;
   const e = err as Record<string, unknown>;
-  if (e['neon:retryable'] === true) return true;
+  if (isNeonRetryable(err)) return true;
   const msg = typeof e.message === 'string' ? e.message.toLowerCase() : '';
   return (
     msg.includes('control plane request failed') ||
@@ -33,17 +41,16 @@ function isRetryable(err: unknown): boolean {
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 async function withRetry<T>(run: () => Promise<T>): Promise<T> {
-  let lastErr: unknown;
-  for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+  for (let attempt = 0; ; attempt++) {
     try {
       return await run();
     } catch (err) {
-      lastErr = err;
-      if (attempt === MAX_ATTEMPTS || !isRetryable(err)) throw err;
-      await sleep(BASE_DELAY_MS * attempt);
+      const delays = isNeonRetryable(err) ? SAFE_RETRY_DELAYS_MS : RETRY_DELAYS_MS;
+      const delay = delays[attempt];
+      if (delay === undefined || !isRetryable(err)) throw err;
+      await sleep(delay);
     }
   }
-  throw lastErr;
 }
 
 export const sql = ((strings: TemplateStringsArray, ...values: unknown[]) =>

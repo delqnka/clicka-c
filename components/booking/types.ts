@@ -8,6 +8,9 @@ export type { OpeningDayRecord, BookingBlock, BookingClassSchedule, ClassSchedul
 
 export type OccupiedSlot = { time: string; duration: number; quantity?: number; blocksAll?: boolean };
 
+/** Whether the occupied slots for the selected day are known. */
+export type SlotsStatus = 'loading' | 'ready' | 'error';
+
 export type BookingSuccessDetails = {
   serviceName: string;
   dateLabel: string;
@@ -144,6 +147,8 @@ export type UseBookingFlowReturn = {
   selectedTime: string;
   setTime: (t: string) => void;
   timeSlots: string[] | 'closed' | null;
+  slotsStatus: SlotsStatus;
+  retrySlots: () => void;
   minDate: string;
   maxDate: string;
 

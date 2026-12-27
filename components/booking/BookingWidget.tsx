@@ -157,6 +157,8 @@ function BookingWidgetInner({
       minDate={flow.minDate}
       maxDate={flow.maxDate}
       timeSlots={flow.timeSlots}
+      slotsStatus={flow.slotsStatus}
+      onRetrySlots={flow.retrySlots}
       paymentType={modalPaymentType}
       depositAmount={firstSelected?.deposit_amount}
       payOnline={flow.payOnline}

@@ -8,6 +8,7 @@ import {
 } from '@/lib/clicka-marketing-site';
 import type { SalonOfferRow } from '@/lib/salon-offers';
 import { normalizeOfferImages, offerSpotsLeft } from '@/lib/salon-offers';
+import type { SlotsStatus } from '@/components/booking/types';
 import { BookingSuccessView } from '@/components/salon/BookingSuccessView';
 
 type Props = {
@@ -27,6 +28,9 @@ type Props = {
   minDate: string;
   maxDate: string;
   timeSlots: string[] | 'closed' | null;
+  /** Defaults to 'ready'. */
+  slotsStatus?: SlotsStatus;
+  onRetrySlots?: () => void;
   isSubmitting: boolean;
   bookingError: string;
   bookingSuccess: string;
@@ -84,6 +88,8 @@ export function SalonOfferBookingModal({
   minDate,
   maxDate,
   timeSlots,
+  slotsStatus = 'ready',
+  onRetrySlots,
   isSubmitting,
   bookingError,
   bookingSuccess,
@@ -377,6 +383,19 @@ export function SalonOfferBookingModal({
                       <p className="mt-1.5 text-sm text-black/35">Първо изберете дата.</p>
                     ) : timeSlots === 'closed' ? (
                       <p className="mt-1.5 text-sm text-black/35">В този ден студиото не работи.</p>
+                    ) : Array.isArray(timeSlots) && slotsStatus === 'loading' ? (
+                      <p className="mt-1.5 text-sm text-black/35" role="status">Зареждаме часовете…</p>
+                    ) : Array.isArray(timeSlots) && slotsStatus === 'error' ? (
+                      <div className="mt-1.5" role="alert">
+                        <p className="text-sm text-black/60">Не успяхме да заредим часовете.</p>
+                        <button
+                          type="button"
+                          onClick={onRetrySlots}
+                          className="mt-1 py-1 text-sm font-semibold text-black underline underline-offset-2"
+                        >
+                          Опитай отново
+                        </button>
+                      </div>
                     ) : Array.isArray(timeSlots) && timeSlots.length === 0 ? (
                       <p className="mt-1.5 text-sm text-black/35">Няма свободни часове за тази оферта.</p>
                     ) : Array.isArray(timeSlots) ? (

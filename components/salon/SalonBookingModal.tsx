@@ -14,7 +14,7 @@ import { serviceMatchesCategory, type ServiceCategoryTab } from '@/lib/salon-ser
 import { formatPolicySummary, type CancelPolicyAction } from '@/lib/cancellation-policy';
 import { SalonServiceCategoryTabs } from '@/components/salon/service-category-tabs';
 import { BookingSuccessView } from '@/components/salon/BookingSuccessView';
-import type { ActivePackageLookup, BookingCompanion } from '@/components/booking/types';
+import type { ActivePackageLookup, BookingCompanion, SlotsStatus } from '@/components/booking/types';
 
 export type PublicStaffMember = {
   id: string;
@@ -98,6 +98,9 @@ type SalonBookingModalProps = {
   minDate: string;
   maxDate: string;
   timeSlots: string[] | 'closed' | null;
+  /** Defaults to 'ready'. */
+  slotsStatus?: SlotsStatus;
+  onRetrySlots?: () => void;
   paymentType?: 'none' | 'deposit' | 'full' | 'optional_full';
   depositAmount?: number;
   payOnline?: boolean;
@@ -393,6 +396,8 @@ export function SalonBookingModal({
   minDate,
   maxDate,
   timeSlots,
+  slotsStatus = 'ready',
+  onRetrySlots,
   paymentType = 'none',
   depositAmount,
   payOnline = false,
@@ -947,6 +952,19 @@ export function SalonBookingModal({
                         </button>
                       </div>
                     ) : null}
+                    {/* Classes stay bookable: the server still rejects a full one. */}
+                    {slotsStatus === 'error' && visibleClassSlots.length > 0 ? (
+                      <div className="flex items-center justify-between gap-3 rounded-2xl bg-black/[0.04] px-4 py-3" role="alert">
+                        <p className="text-[13px] font-semibold text-black/65">{t('booking.modal.spotsError')}</p>
+                        <button
+                          type="button"
+                          onClick={onRetrySlots}
+                          className="shrink-0 text-[12px] font-semibold text-black/65 underline underline-offset-2"
+                        >
+                          {t('booking.modal.slotsRetry')}
+                        </button>
+                      </div>
+                    ) : null}
                     {visibleClassSlots.length === 0 ? (
                       <div className={`rounded-[1.35rem] bg-white px-4 py-6 text-center ${cardShadow}`}>
                         <p className="text-[14px] font-semibold text-black/55">
@@ -1431,6 +1449,19 @@ export function SalonBookingModal({
                       <p className="mt-1.5 text-sm text-black/35">{t('booking.modal.selectDateFirst')}</p>
                     ) : timeSlots === 'closed' ? (
                       <p className="mt-1.5 text-sm text-black/35">{t('booking.modal.dayClosed')}</p>
+                    ) : Array.isArray(timeSlots) && slotsStatus === 'loading' ? (
+                      <p className="mt-1.5 text-sm text-black/35" role="status">{t('booking.modal.slotsLoading')}</p>
+                    ) : Array.isArray(timeSlots) && slotsStatus === 'error' ? (
+                      <div className="mt-1.5" role="alert">
+                        <p className="text-sm text-black/60">{t('booking.modal.slotsError')}</p>
+                        <button
+                          type="button"
+                          onClick={onRetrySlots}
+                          className="mt-1 py-1 text-sm font-semibold text-black underline underline-offset-2"
+                        >
+                          {t('booking.modal.slotsRetry')}
+                        </button>
+                      </div>
                     ) : Array.isArray(timeSlots) && timeSlots.length === 0 ? (
                       <p className="mt-1.5 text-sm text-black/35">{t('booking.modal.noSlots')}</p>
                     ) : Array.isArray(timeSlots) ? (

@@ -5,13 +5,13 @@ import { isDateBlockedAllDay, isBlockedForStartTime } from '@/lib/booking-blocks
 import { findClassSlotForBooking, getClassSlotsForDateWithOverrides, normalizeTrainerName } from '@/lib/class-schedule';
 import { trackBookingStarted, trackBookingCompleted } from '@/lib/tracking-events';
 import { useT } from '@/lib/i18n-react';
+import { useOccupiedSlots } from './useOccupiedSlots';
 import type {
   BookingOpenOptions,
   UseBookingFlowOptions,
   UseBookingFlowReturn,
   BookingServiceItem,
   BookingSuccessDetails,
-  OccupiedSlot,
   PublicStaffMember,
   BookingCompanion,
   ActivePackageLookup,
@@ -102,7 +102,6 @@ export function useBookingFlow({
   const [selectedDate, setSelectedDate] = useState('');
   const [selectedTime, setSelectedTime] = useState('');
   const [bookingQuantity, setBookingQuantityState] = useState(1);
-  const [occupiedByDate, setOccupiedByDate] = useState<Record<string, OccupiedSlot[]>>({});
   const [minDate, setMinDate] = useState('');
   const [maxDate, setMaxDate] = useState('');
 
@@ -179,35 +178,14 @@ export function useBookingFlow({
   }, [api, bookingOpen, requestHeaders, slugPath]);
 
   // ── Fetch occupied slots whenever date or staff changes ──────────────
-  useEffect(() => {
-    if (!selectedDate) return;
-    let cancelled = false;
-    const staffParam = selectedStaffMemberId && !isVirtualStaffId(selectedStaffMemberId)
-      ? `&staffMemberId=${encodeURIComponent(selectedStaffMemberId)}`
-      : '';
-    fetch(
-      `${api}${slugPath}/slots?date=${encodeURIComponent(selectedDate)}${staffParam}`,
-      { cache: 'no-store', headers: requestHeaders },
-    )
-      .then((r) => r.json())
-      .then((d: { occupied?: Array<{ time?: string; duration?: number; quantity?: number; blocksAll?: boolean }> }) => {
-        if (cancelled || !Array.isArray(d.occupied)) return;
-        const slots: OccupiedSlot[] = d.occupied
-          .map((x) => ({
-            time: String(x?.time ?? ''),
-            duration: Math.max(5, Number(x?.duration ?? 30) || 30),
-            quantity: Math.max(1, Math.round(Number(x?.quantity ?? 1) || 1)),
-            ...(x?.blocksAll === true ? { blocksAll: true } : {}),
-          }))
-          .filter((x) => x.time.length >= 4);
-        const cacheKey = selectedStaffMemberId
-          ? `${selectedDate}:${selectedStaffMemberId}`
-          : selectedDate;
-        if (!cancelled) setOccupiedByDate((prev) => ({ ...prev, [cacheKey]: slots }));
-      })
-      .catch(() => {});
-    return () => { cancelled = true; };
-  }, [api, requestHeaders, selectedDate, selectedStaffMemberId, slugPath]);
+  const slotsStaffParam = selectedStaffMemberId && !isVirtualStaffId(selectedStaffMemberId)
+    ? `&staffMemberId=${encodeURIComponent(selectedStaffMemberId)}`
+    : '';
+  const { occupiedByDate, setOccupiedByDate, slotsStatus, retrySlots } = useOccupiedSlots({
+    cacheKey: selectedDate && selectedStaffMemberId ? `${selectedDate}:${selectedStaffMemberId}` : selectedDate,
+    url: `${api}${slugPath}/slots?date=${encodeURIComponent(selectedDate)}${slotsStaffParam}`,
+    headers: requestHeaders,
+  });
 
   // ── Derived: selected service objects ────────────────────────────────
   const selectedServices = useMemo<BookingServiceItem[]>(
@@ -638,7 +616,7 @@ export function useBookingFlow({
       const day = prev[cacheKey] ?? [];
       return { ...prev, [cacheKey]: [...day, { time, duration: dur, quantity: qty }] };
     });
-  }, [selectedStaffMemberId]);
+  }, [selectedStaffMemberId, setOccupiedByDate]);
 
   const submit = useCallback(async (e: React.FormEvent) => {
     e.preventDefault();
@@ -767,7 +745,7 @@ export function useBookingFlow({
     lockedService, selectedServiceIdxs, toggleService, totalDuration, totalPrice, baseTotalPrice, bookingQuantity, setBookingQuantity, selectedCapacity, selectedTimeRemaining, getRemainingCapacityForSlot, selectedServices,
     selectedDate, setDate,
     selectedTime, setTime,
-    timeSlots, minDate, maxDate,
+    timeSlots, slotsStatus, retrySlots, minDate, maxDate,
     clientName, setClientName,
     clientPhone, setClientPhone,
     clientEmail, setClientEmail,
