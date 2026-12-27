@@ -56,6 +56,9 @@ type ClientSummary = {
     purchasedAt?: string | null;
     expiresAt: string;
     status: 'active' | 'expired' | 'used';
+    packageDefinitionId?: string | null;
+    /** Services the package pays for; empty means every class. */
+    serviceIds?: string[];
   } | null;
   packageHistory?: Array<{
     id: string;
@@ -67,8 +70,40 @@ type ClientSummary = {
     purchasedAt?: string | null;
     expiresAt: string;
     status: 'active' | 'expired' | 'used';
+    packageDefinitionId?: string | null;
+    serviceIds?: string[];
   }>;
 };
+
+type ClientActivePackage = NonNullable<ClientSummary['activePackage']>;
+
+/**
+ * Every package the client can still spend, soonest to expire first — the
+ * same order the booking engine draws credits in. A client may hold several
+ * at once (a Reformer package and a Mat package), and the engine picks the one
+ * that covers the booked class, so the admin must show and manage each one.
+ * Built from the package history, which already lists them all.
+ */
+function activePackagesOf(client: ClientSummary): ClientActivePackage[] {
+  const byId = new Map<string, ClientActivePackage>();
+  for (const pkg of client.packageHistory ?? []) {
+    if (pkg.status !== 'active' || (Number(pkg.remainingSessions) || 0) <= 0) continue;
+    byId.set(pkg.id, pkg);
+  }
+  // A package added a moment ago may not be in the history yet.
+  if (client.activePackage && client.activePackage.status === 'active' && !byId.has(client.activePackage.id)) {
+    byId.set(client.activePackage.id, client.activePackage);
+  }
+  return [...byId.values()].sort((a, b) =>
+    normalizeDateKey(a.expiresAt).localeCompare(normalizeDateKey(b.expiresAt)));
+}
+
+/** The client as seen through one of their packages: every package action
+ * (apply / add credit, edit, deactivate) works on `activePackage`, so handing
+ * it this view makes the action target exactly the package it was clicked on. */
+function clientWithPackage(client: ClientSummary, pkg: ClientActivePackage): ClientSummary {
+  return { ...client, activePackage: pkg };
+}
 
 type ExternalCalendarEventRow = {
   id: string;
@@ -3540,6 +3575,7 @@ export function ClientsPanel({
   onDeactivatePackage,
   onImportMemberships,
   onPackageDialogOpenChange,
+  serviceNameById,
   locale,
 }: {
   slug: string;
@@ -3569,9 +3605,17 @@ export function ClientsPanel({
   onDeactivatePackage?: (client: ClientSummary, packageId: string) => Promise<void>;
   onImportMemberships?: (csvText: string, mode: MembershipImportMode) => Promise<MembershipImportResult>;
   onPackageDialogOpenChange?: (isOpen: boolean) => void;
+  /** Service id → name, to say which classes each package covers. */
+  serviceNameById?: Record<string, string>;
   locale: Locale;
 }) {
   const isEn = locale === 'en';
+  const coverageLabel = (pkg: ClientActivePackage) => {
+    const ids = Array.isArray(pkg.serviceIds) ? pkg.serviceIds : [];
+    if (ids.length === 0) return isEn ? 'all classes' : 'всички класове';
+    const names = ids.map((id) => serviceNameById?.[id]).filter((name): name is string => Boolean(name));
+    return names.length ? names.join(', ') : (isEn ? `${ids.length} classes` : `${ids.length} класа`);
+  };
   const [confirmKey, setConfirmKey] = React.useState<string | null>(null);
   const [editDraft, setEditDraft] = React.useState<EditDraft | null>(null);
   const [saving, setSaving] = React.useState(false);
@@ -3823,7 +3867,10 @@ export function ClientsPanel({
       const price = activationDraft.price.trim() ? Math.max(0, Number(activationDraft.price) || 0) : null;
       if (activationDraft.mode === 'edit' && activationDraft.packageId) {
         if (!onUpdatePackage) return;
-        await onUpdatePackage(client, {
+        // The client may hold several packages; hand over the one being edited
+        // so "N credits returned/taken" is measured against the right package.
+        const edited = activePackagesOf(client).find((pkg) => pkg.id === activationDraft.packageId);
+        await onUpdatePackage(edited ? clientWithPackage(client, edited) : client, {
           packageId: activationDraft.packageId,
           packageName: activationDraft.packageName.trim(),
           totalSessions,
@@ -4289,126 +4336,156 @@ export function ClientsPanel({
                   ? ` · ${Math.max(1, Number(client.lastBookingQuantity ?? 1) || 1)} ${isEn ? 'beds' : 'легла'}`
                   : ''}
               </p>
-              <div style={{ marginTop: 8, display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
-                {client.activePackage ? (
-                  <span style={{ display: 'inline-flex', borderRadius: 999, background: '#ecfdf5', color: '#047857', padding: '4px 9px', fontSize: 12, fontWeight: 700 }}>
-                    {isEn ? 'Package: ' : 'Пакет: '}
-                    {client.activePackage.packageName}
-                    {' · '}
-                    {isEn
-                      ? `${client.activePackage.remainingSessions}/${client.activePackage.totalSessions} left`
-                      : `остават ${client.activePackage.remainingSessions} от ${client.activePackage.totalSessions}`}
-                    {' · '}
-                    {isEn ? 'valid until ' : 'до '}
-                    {new Date(`${normalizeDateKey(client.activePackage.expiresAt)}T12:00:00`).toLocaleDateString(isEn ? 'en-US' : 'bg-BG')}
-                  </span>
-                ) : (() => {
-                  // No active package: if the client has one that is fully
-                  // used up, flag it loudly so the studio can offer a new one.
-                  const usedUp = (client.packageHistory ?? [])
-                    .filter((pkg) => pkg.status === 'used' || (Number(pkg.remainingSessions) || 0) <= 0)
-                    .sort((a, b) => String(b.purchasedAt ?? b.expiresAt ?? '').localeCompare(String(a.purchasedAt ?? a.expiresAt ?? '')))[0];
-                  if (usedUp) {
-                    return (
-                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, borderRadius: 999, background: '#FEF3C7', color: '#92400E', border: '1px solid #FDE68A', padding: '4px 9px', fontSize: 12, fontWeight: 800 }}>
-                        <span style={{ width: 6, height: 6, borderRadius: '50%', background: '#F59E0B', flexShrink: 0 }} />
-                        {isEn
-                          ? `Credits used up: ${usedUp.packageName} · ${usedUp.usedSessions}/${usedUp.totalSessions} · offer a new package`
-                          : `Изхабени кредити: ${usedUp.packageName} · ${usedUp.usedSessions}/${usedUp.totalSessions} · предложи нов пакет`}
-                      </span>
-                    );
-                  }
-                  return (
-                    <span style={{ display: 'inline-flex', borderRadius: 999, background: '#f4f4f5', color: T.subtle, padding: '4px 9px', fontSize: 12, fontWeight: 600 }}>
-                      {isEn ? 'No active package' : 'Няма активен пакет'}
-                    </span>
-                  );
-                })()}
-                {client.activePackage?.purchasedAt ? (
-                  <span style={{ fontSize: 12, color: T.muted }}>
-                    {isEn ? 'Purchased: ' : 'Закупен: '}
-                    {new Date(client.activePackage.purchasedAt).toLocaleDateString(isEn ? 'en-US' : 'bg-BG')}
-                  </span>
-                ) : null}
-                {onAddPackage && !client.activePackage ? (
-                  <button
-                    type="button"
-                    disabled={packageBusyKey === client.key}
-                    onClick={() => openPackageActivation(client)}
-                    style={{ border: `1px solid ${T.border}`, borderRadius: 999, background: '#fff', color: '#111', padding: '4px 10px', fontSize: 12, fontWeight: 750, cursor: packageBusyKey === client.key ? 'wait' : 'pointer', opacity: packageBusyKey === client.key ? 0.6 : 1 }}
-                  >
-                    {packageBusyKey === client.key ? '…' : (isEn ? 'Activate package' : 'Активирай пакет')}
-                  </button>
-                ) : null}
-                {client.activePackage && onUpdatePackage ? (
-                  <button
-                    type="button"
-                    disabled={packageBusyKey === client.key}
-                    onClick={async () => {
-                      if (!client.activePackage) return;
-                      setPackageBusyKey(client.key);
-                      try {
-                        await onUpdatePackage(client, {
-                          packageId: client.activePackage.id,
-                          packageName: client.activePackage.packageName,
-                          totalSessions: client.activePackage.totalSessions + 1,
-                          usedSessions: client.activePackage.usedSessions,
-                          price: null,
-                          validTo: normalizeDateKey(client.activePackage.expiresAt),
-                        });
-                      } finally {
-                        setPackageBusyKey(null);
-                      }
-                    }}
-                    style={{ border: '1px solid rgba(5,150,105,0.28)', borderRadius: 999, background: '#ECFDF5', color: '#047857', padding: '4px 10px', fontSize: 12, fontWeight: 750, cursor: packageBusyKey === client.key ? 'wait' : 'pointer', opacity: packageBusyKey === client.key ? 0.6 : 1 }}
-                  >
-                    {isEn ? 'Add credit' : 'Добави кредит'}
-                  </button>
-                ) : null}
-                {client.activePackage && onUpdatePackage ? (
-                  <button
-                    type="button"
-                    disabled={packageBusyKey === client.key || client.activePackage.remainingSessions <= 0}
-                    onClick={() => void openCreditPicker(client)}
-                    style={{ border: '1px solid rgba(5,150,105,0.28)', borderRadius: 999, background: '#ECFDF5', color: '#047857', padding: '4px 10px', fontSize: 12, fontWeight: 750, cursor: packageBusyKey === client.key ? 'wait' : 'pointer', opacity: packageBusyKey === client.key || client.activePackage.remainingSessions <= 0 ? 0.55 : 1 }}
-                  >
-                    {isEn ? 'Apply credit' : 'Приложи кредит'}
-                  </button>
-                ) : null}
-                {client.activePackage && onUpdatePackage ? (
-                  <button
-                    type="button"
-                    disabled={packageBusyKey === client.key}
-                    onClick={() => openPackageEdit(client)}
-                    style={{ border: `1px solid ${T.border}`, borderRadius: 999, background: '#fff', color: '#111', padding: '4px 10px', fontSize: 12, fontWeight: 750, cursor: packageBusyKey === client.key ? 'wait' : 'pointer', opacity: packageBusyKey === client.key ? 0.6 : 1 }}
-                  >
-                    {isEn ? 'Edit package' : 'Редактирай пакет'}
-                  </button>
-                ) : null}
-                {client.activePackage && onDeactivatePackage ? (
-                  <button
-                    type="button"
-                    disabled={packageBusyKey === client.key}
-                    onClick={async () => {
-                      const ok = window.confirm(isEn ? 'Deactivate this package?' : 'Да деактивирам ли този пакет?');
-                      if (!ok || !client.activePackage) return;
-                      setPackageBusyKey(client.key);
-                      try {
-                        await onDeactivatePackage(client, client.activePackage.id);
-                      } finally {
-                        setPackageBusyKey(null);
-                      }
-                    }}
-                    style={{ border: '1px solid rgba(220,38,38,0.24)', borderRadius: 999, background: '#FEF2F2', color: '#B91C1C', padding: '4px 10px', fontSize: 12, fontWeight: 750, cursor: packageBusyKey === client.key ? 'wait' : 'pointer', opacity: packageBusyKey === client.key ? 0.6 : 1 }}
-                  >
-                    {isEn ? 'Deactivate' : 'Деактивирай'}
-                  </button>
-                ) : null}
-              </div>
+              {(() => {
+                // One row per package the client can still spend: a client may
+                // hold a Reformer package and a Mat package at the same time.
+                const activePackages = activePackagesOf(client);
+                const busy = packageBusyKey === client.key;
+                const pill = (extra: React.CSSProperties): React.CSSProperties => ({
+                  borderRadius: 999, padding: '4px 10px', fontSize: 12, fontWeight: 750,
+                  cursor: busy ? 'wait' : 'pointer', opacity: busy ? 0.6 : 1, ...extra,
+                });
+                return (
+                  <div style={{ marginTop: 8, display: 'grid', gap: 6 }}>
+                    {activePackages.length === 0 ? (
+                      <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+                      {(() => {
+                        // No active package: if the client has one that is fully
+                        // used up, flag it loudly so the studio can offer a new one.
+                        const usedUp = (client.packageHistory ?? [])
+                          .filter((pkg) => pkg.status === 'used' || (Number(pkg.remainingSessions) || 0) <= 0)
+                          .sort((a, b) => String(b.purchasedAt ?? b.expiresAt ?? '').localeCompare(String(a.purchasedAt ?? a.expiresAt ?? '')))[0];
+                        if (usedUp) {
+                          return (
+                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, borderRadius: 999, background: '#FEF3C7', color: '#92400E', border: '1px solid #FDE68A', padding: '4px 9px', fontSize: 12, fontWeight: 800 }}>
+                              <span style={{ width: 6, height: 6, borderRadius: '50%', background: '#F59E0B', flexShrink: 0 }} />
+                              {isEn
+                                ? `Credits used up: ${usedUp.packageName} · ${usedUp.usedSessions}/${usedUp.totalSessions} · offer a new package`
+                                : `Изхабени кредити: ${usedUp.packageName} · ${usedUp.usedSessions}/${usedUp.totalSessions} · предложи нов пакет`}
+                            </span>
+                          );
+                        }
+                        return (
+                          <span style={{ display: 'inline-flex', borderRadius: 999, background: '#f4f4f5', color: T.subtle, padding: '4px 9px', fontSize: 12, fontWeight: 600 }}>
+                            {isEn ? 'No active package' : 'Няма активен пакет'}
+                          </span>
+                        );
+                      })()}
+                      </div>
+                    ) : null}
+                    {activePackages.map((pkg) => {
+                      const view = clientWithPackage(client, pkg);
+                      return (
+                        <div key={pkg.id} style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+                          <span style={{ display: 'inline-flex', borderRadius: 999, background: '#ecfdf5', color: '#047857', padding: '4px 9px', fontSize: 12, fontWeight: 700 }}>
+                            {isEn ? 'Package: ' : 'Пакет: '}
+                            {pkg.packageName}
+                            {' · '}
+                            {isEn
+                              ? `${pkg.remainingSessions}/${pkg.totalSessions} left`
+                              : `остават ${pkg.remainingSessions} от ${pkg.totalSessions}`}
+                            {' · '}
+                            {isEn ? 'valid until ' : 'до '}
+                            {new Date(`${normalizeDateKey(pkg.expiresAt)}T12:00:00`).toLocaleDateString(isEn ? 'en-US' : 'bg-BG')}
+                          </span>
+                          <span style={{ fontSize: 12, color: T.muted }}>
+                            {isEn ? 'For: ' : 'За: '}{coverageLabel(pkg)}
+                            {pkg.purchasedAt
+                              ? ` · ${isEn ? 'purchased ' : 'закупен '}${new Date(pkg.purchasedAt).toLocaleDateString(isEn ? 'en-US' : 'bg-BG')}`
+                              : ''}
+                          </span>
+                          {onUpdatePackage ? (
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={async () => {
+                                setPackageBusyKey(client.key);
+                                try {
+                                  await onUpdatePackage(view, {
+                                    packageId: pkg.id,
+                                    packageName: pkg.packageName,
+                                    totalSessions: pkg.totalSessions + 1,
+                                    usedSessions: pkg.usedSessions,
+                                    price: null,
+                                    validTo: normalizeDateKey(pkg.expiresAt),
+                                  });
+                                } finally {
+                                  setPackageBusyKey(null);
+                                }
+                              }}
+                              style={pill({ border: '1px solid rgba(5,150,105,0.28)', background: '#ECFDF5', color: '#047857' })}
+                            >
+                              {isEn ? 'Add credit' : 'Добави кредит'}
+                            </button>
+                          ) : null}
+                          {onUpdatePackage ? (
+                            <button
+                              type="button"
+                              disabled={busy || pkg.remainingSessions <= 0}
+                              onClick={() => void openCreditPicker(view)}
+                              style={pill({ border: '1px solid rgba(5,150,105,0.28)', background: '#ECFDF5', color: '#047857', opacity: busy || pkg.remainingSessions <= 0 ? 0.55 : 1 })}
+                            >
+                              {isEn ? 'Apply credit' : 'Приложи кредит'}
+                            </button>
+                          ) : null}
+                          {onUpdatePackage ? (
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => openPackageEdit(view)}
+                              style={pill({ border: `1px solid ${T.border}`, background: '#fff', color: '#111' })}
+                            >
+                              {isEn ? 'Edit package' : 'Редактирай пакет'}
+                            </button>
+                          ) : null}
+                          {onDeactivatePackage ? (
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={async () => {
+                                const ok = window.confirm(isEn
+                                  ? `Deactivate the package “${pkg.packageName}”?`
+                                  : `Да деактивирам ли пакета „${pkg.packageName}“?`);
+                                if (!ok) return;
+                                setPackageBusyKey(client.key);
+                                try {
+                                  await onDeactivatePackage(view, pkg.id);
+                                } finally {
+                                  setPackageBusyKey(null);
+                                }
+                              }}
+                              style={pill({ border: '1px solid rgba(220,38,38,0.24)', background: '#FEF2F2', color: '#B91C1C' })}
+                            >
+                              {isEn ? 'Deactivate' : 'Деактивирай'}
+                            </button>
+                          ) : null}
+                        </div>
+                      );
+                    })}
+                    {onAddPackage ? (
+                      <div>
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => openPackageActivation(client)}
+                          style={pill({ border: `1px solid ${T.border}`, background: '#fff', color: '#111' })}
+                        >
+                          {busy
+                            ? '…'
+                            : activePackages.length
+                              ? (isEn ? '+ Add another package' : '+ Добави още пакет')
+                              : (isEn ? 'Activate package' : 'Активирай пакет')}
+                        </button>
+                      </div>
+                    ) : null}
+                  </div>
+                );
+              })()}
               {(() => {
                 // Only PREVIOUS packages belong in the history. The package shown
                 // as active above must not be repeated here as a "duplicate".
-                const pastPackages = (client.packageHistory ?? []).filter((pkg) => pkg.id !== client.activePackage?.id);
+                const activeIds = new Set(activePackagesOf(client).map((pkg) => pkg.id));
+                const pastPackages = (client.packageHistory ?? []).filter((pkg) => !activeIds.has(pkg.id));
                 return pastPackages.length ? (
                   <details style={{ marginTop: 10 }}>
                     <summary style={{ cursor: 'pointer', fontSize: 12, fontWeight: 750, color: '#111' }}>

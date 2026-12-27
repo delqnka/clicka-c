@@ -554,7 +554,12 @@ export async function requireAdminRequestAccess(
     ok: false as const,
     response: NextResponse.json(
       {
-        error: 'Нямате достъп до този салон.',
+        // "No access to this salon" sent owners hunting for a permissions
+        // problem when the real cause was a session that ended (signed out in
+        // another tab, cookie cleared). Say what happened and what to do.
+        error: gate.kind === 'sign-in'
+          ? 'Сесията ви е изтекла. Презаредете страницата и влезте отново.'
+          : 'Нямате достъп до този салон.',
         redirectTo,
       },
       { status: 401 }

@@ -1732,6 +1732,37 @@ export default function AdminDashboardClient({
     setNotice(locale === 'en' ? 'Client added to the class.' : 'Клиентът е добавен в класа.');
   }
 
+  /** Reloads every client with all their packages from the server. A client
+   * can hold several packages, so after adding, editing or deactivating one
+   * the card must show the real numbers of each, not a local guess. */
+  async function refreshClientList() {
+    const refreshed = await fetch(`/api/admin/clients?slug=${encodeURIComponent(slug)}`, { cache: 'no-store' }).catch(() => null);
+    if (refreshed?.ok) {
+      const data = await refreshed.json().catch(() => null) as { clients?: { id: string; name: string; phone: string | null; email: string | null; created_at: string; visits?: number | string | null; total_spent?: number | string | null; last_visit?: string | null; last_booking_quantity?: number | string | null; active_package?: ClientSummary['activePackage']; package_history?: ClientSummary['packageHistory'] }[] } | null;
+      if (data?.clients) {
+        const thirtyDaysAgo = Date.now() - 30 * 24 * 60 * 60 * 1000;
+        setExtraClients(data.clients.map((c) => ({
+          key: `sc-${c.id}`,
+          name: c.name,
+          phone: c.phone ?? '',
+          email: c.email ?? '',
+          visits: Math.max(0, Number(c.visits ?? 0) || 0),
+          totalSpent: Math.max(0, Number(c.total_spent ?? 0) || 0),
+          lastVisit: String(c.last_visit ?? ''),
+          lastBookingQuantity: c.last_booking_quantity == null ? undefined : Math.max(1, Number(c.last_booking_quantity) || 1),
+          activePackage: c.active_package ?? null,
+          packageHistory: c.package_history ?? [],
+          isNew: new Date(c.created_at).getTime() > thirtyDaysAgo,
+        })));
+        setExtraClientsLoaded(true);
+      } else {
+        setExtraClientsLoaded(false);
+      }
+    } else {
+      setExtraClientsLoaded(false);
+    }
+  }
+
   async function applyPackageCredit(bookingId: string) {
     const res = await postPackageCredit(slug, { bookingId });
     if (!res) return;
@@ -2919,6 +2950,7 @@ export default function AdminDashboardClient({
                 <ClientsPanel
                   slug={slug}
                   clients={mergedVisibleClients}
+                  serviceNameById={Object.fromEntries(site.services.map((service) => [String(service.id), String(service.name)]))}
                   isMobile={isMobile}
                   T={T}
                   onPackageDialogOpenChange={setPackageDialogOpen}
@@ -2991,6 +3023,8 @@ export default function AdminDashboardClient({
                         validityDays: packageInput.validityDays,
                       }),
                     });
+                    // A stale session goes to sign-in, like every other action.
+                    if (res.status === 401) await guardResponse(res);
                     if (!res.ok) {
                       const json = await res.json().catch(() => ({})) as { error?: string };
                       throw new Error(json.error ?? 'Package creation failed');
@@ -3016,31 +3050,7 @@ export default function AdminDashboardClient({
                       return [...prev, { ...client, key: client.key.startsWith('sc-') ? client.key : `pkg-${Date.now()}`, activePackage }];
                     });
                     setHiddenClientKeys((prev) => client.key.startsWith('sc-') ? prev : new Set([...prev, client.key]));
-                    const refreshed = await fetch(`/api/admin/clients?slug=${encodeURIComponent(slug)}`, { cache: 'no-store' }).catch(() => null);
-                    if (refreshed?.ok) {
-                      const data = await refreshed.json().catch(() => null) as { clients?: { id: string; name: string; phone: string | null; email: string | null; created_at: string; visits?: number | string | null; total_spent?: number | string | null; last_visit?: string | null; last_booking_quantity?: number | string | null; active_package?: ClientSummary['activePackage']; package_history?: ClientSummary['packageHistory'] }[] } | null;
-                      if (data?.clients) {
-                        const thirtyDaysAgo = Date.now() - 30 * 24 * 60 * 60 * 1000;
-                        setExtraClients(data.clients.map((c) => ({
-                          key: `sc-${c.id}`,
-                          name: c.name,
-                          phone: c.phone ?? '',
-                          email: c.email ?? '',
-                          visits: Math.max(0, Number(c.visits ?? 0) || 0),
-                          totalSpent: Math.max(0, Number(c.total_spent ?? 0) || 0),
-                          lastVisit: String(c.last_visit ?? ''),
-                          lastBookingQuantity: c.last_booking_quantity == null ? undefined : Math.max(1, Number(c.last_booking_quantity) || 1),
-                          activePackage: c.active_package ?? null,
-                          packageHistory: c.package_history ?? [],
-                          isNew: new Date(c.created_at).getTime() > thirtyDaysAgo,
-                        })));
-                        setExtraClientsLoaded(true);
-                      } else {
-                        setExtraClientsLoaded(false);
-                      }
-                    } else {
-                      setExtraClientsLoaded(false);
-                    }
+                    await refreshClientList();
                     setNotice(locale === 'en' ? 'Package activated.' : `Активиран е пакет „${packageInput.packageName}“.`);
                   }}
                   onUpdatePackage={async (client, packageInput) => {
@@ -3065,27 +3075,38 @@ export default function AdminDashboardClient({
                         changeLabel,
                       }),
                     });
+                    if (res.status === 401) await guardResponse(res);
                     const json = await res.json().catch(() => ({})) as { package?: ClientSummary['activePackage']; error?: string };
                     if (!res.ok || !json.package) {
                       throw new Error(json.error ?? (locale === 'en' ? 'Package update failed.' : 'Пакетът не беше обновен.'));
                     }
                     const activePackage = json.package;
+                    const withEdited = (history: ClientSummary['packageHistory']) =>
+                      (history ?? []).map((pkg) => pkg.id === activePackage.id ? { ...pkg, ...activePackage } : pkg);
                     setExtraClients((prev) => {
                       const existingIndex = prev.findIndex((c) => clientsReferToSamePerson(c, client));
-                      if (existingIndex >= 0) return prev.map((c, index) => index === existingIndex ? { ...c, activePackage } : c);
-                      return [...prev, { ...client, key: client.key.startsWith('sc-') ? client.key : `pkg-${Date.now()}`, activePackage }];
+                      if (existingIndex >= 0) return prev.map((c, index) => index === existingIndex ? { ...c, activePackage, packageHistory: withEdited(c.packageHistory) } : c);
+                      return [...prev, { ...client, key: client.key.startsWith('sc-') ? client.key : `pkg-${Date.now()}`, activePackage, packageHistory: withEdited(client.packageHistory) }];
                     });
+                    await refreshClientList();
                     setNotice(locale === 'en' ? 'Package updated.' : 'Пакетът е обновен.');
                   }}
                   onDeactivatePackage={async (client, packageId) => {
                     const res = await fetch(`/api/admin/client-packages?slug=${encodeURIComponent(slug)}&packageId=${encodeURIComponent(packageId)}`, {
                       method: 'DELETE',
                     });
+                    if (res.status === 401) await guardResponse(res);
                     const json = await res.json().catch(() => ({})) as { error?: string };
                     if (!res.ok) {
                       throw new Error(json.error ?? (locale === 'en' ? 'Package deactivation failed.' : 'Пакетът не беше деактивиран.'));
                     }
-                    setExtraClients((prev) => prev.map((c) => clientsReferToSamePerson(c, client) ? { ...c, activePackage: null } : c));
+                    // Only this package ends; the client's other packages stay.
+                    setExtraClients((prev) => prev.map((c) => clientsReferToSamePerson(c, client) ? {
+                      ...c,
+                      activePackage: c.activePackage?.id === packageId ? null : c.activePackage,
+                      packageHistory: (c.packageHistory ?? []).map((pkg) => pkg.id === packageId ? { ...pkg, status: 'expired' as const } : pkg),
+                    } : c));
+                    await refreshClientList();
                     setNotice(locale === 'en' ? 'Package deactivated.' : 'Пакетът е деактивиран.');
                   }}
                   locale={locale}

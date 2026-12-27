@@ -83,6 +83,10 @@ export async function GET(request: NextRequest) {
       LEFT JOIN LATERAL (
         SELECT jsonb_build_object(
           'id', cp.id,
+          -- Which classes the package pays for, so a client holding several
+          -- packages (Reformer + Mat) can tell them apart. Empty = every class.
+          'packageDefinitionId', cp.package_definition_id,
+          'serviceIds', COALESCE(d.service_ids, '[]'::jsonb),
           'clientName', cp.client_name,
           'clientEmail', cp.client_email,
           'packageName', cp.package_name,
@@ -100,6 +104,7 @@ export async function GET(request: NextRequest) {
             END
         ) AS active_package
         FROM client_packages cp
+        LEFT JOIN client_package_definitions d ON d.id = cp.package_definition_id
         WHERE cp.salon_id = sc.salon_id
           AND (
             (sc.email IS NOT NULL AND sc.email <> '' AND lower(trim(cp.client_email)) = lower(trim(sc.email)))
@@ -119,6 +124,8 @@ export async function GET(request: NextRequest) {
             cp.created_at,
             jsonb_build_object(
               'id', cp.id,
+              'packageDefinitionId', cp.package_definition_id,
+              'serviceIds', COALESCE(d.service_ids, '[]'::jsonb),
               'clientName', cp.client_name,
               'clientEmail', cp.client_email,
               'packageName', cp.package_name,
@@ -135,6 +142,7 @@ export async function GET(request: NextRequest) {
               END
             ) AS package_row
           FROM client_packages cp
+          LEFT JOIN client_package_definitions d ON d.id = cp.package_definition_id
           WHERE cp.salon_id = sc.salon_id
             AND (
               (sc.email IS NOT NULL AND sc.email <> '' AND lower(trim(cp.client_email)) = lower(trim(sc.email)))
