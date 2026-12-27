@@ -178,11 +178,16 @@ export function useBookingFlow({
   }, [api, bookingOpen, requestHeaders, slugPath]);
 
   // ── Fetch occupied slots whenever date or staff changes ──────────────
-  const slotsStaffParam = selectedStaffMemberId && !isVirtualStaffId(selectedStaffMemberId)
-    ? `&staffMemberId=${encodeURIComponent(selectedStaffMemberId)}`
+  // While the client is still browsing classes, load the whole day: the list
+  // shows every trainer's classes, whichever trainer was picked before.
+  const browsingClasses = !selectedTime
+    && Object.values(classSchedule ?? {}).some((slots) => Array.isArray(slots) && slots.length > 0);
+  const slotsStaffId = browsingClasses ? null : selectedStaffMemberId;
+  const slotsStaffParam = slotsStaffId && !isVirtualStaffId(slotsStaffId)
+    ? `&staffMemberId=${encodeURIComponent(slotsStaffId)}`
     : '';
   const { occupiedByDate, setOccupiedByDate, slotsStatus, retrySlots } = useOccupiedSlots({
-    cacheKey: selectedDate && selectedStaffMemberId ? `${selectedDate}:${selectedStaffMemberId}` : selectedDate,
+    cacheKey: selectedDate && slotsStaffId ? `${selectedDate}:${slotsStaffId}` : selectedDate,
     url: `${api}${slugPath}/slots?date=${encodeURIComponent(selectedDate)}${slotsStaffParam}`,
     headers: requestHeaders,
   });

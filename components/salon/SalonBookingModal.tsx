@@ -952,19 +952,6 @@ export function SalonBookingModal({
                         </button>
                       </div>
                     ) : null}
-                    {/* Classes stay bookable: the server still rejects a full one. */}
-                    {slotsStatus === 'error' && visibleClassSlots.length > 0 ? (
-                      <div className="flex items-center justify-between gap-3 rounded-2xl bg-black/[0.04] px-4 py-3" role="alert">
-                        <p className="text-[13px] font-semibold text-black/65">{t('booking.modal.spotsError')}</p>
-                        <button
-                          type="button"
-                          onClick={onRetrySlots}
-                          className="shrink-0 text-[12px] font-semibold text-black/65 underline underline-offset-2"
-                        >
-                          {t('booking.modal.slotsRetry')}
-                        </button>
-                      </div>
-                    ) : null}
                     {visibleClassSlots.length === 0 ? (
                       <div className={`rounded-[1.35rem] bg-white px-4 py-6 text-center ${cardShadow}`}>
                         <p className="text-[14px] font-semibold text-black/55">
@@ -997,6 +984,8 @@ export function SalonBookingModal({
                         slotStaff?.id,
                       ) ?? null;
                       const isFullClassSlot = remainingCapacity !== null && remainingCapacity <= 0;
+                      // Not loaded yet: never offer a class without knowing its free spots.
+                      const isCheckingSpots = Boolean(getRemainingCapacityForSlot) && remainingCapacity === null;
                       const dateLabel = new Date(`${displayDate}T12:00:00`).toLocaleDateString(locale, {
                         weekday: 'long',
                         day: 'numeric',
@@ -1071,14 +1060,18 @@ export function SalonBookingModal({
                                     ? t('booking.modal.noBedsAvailable')
                                     : t('booking.modal.freeBeds', { count: remainingCapacity })}
                                 </p>
+                              ) : isCheckingSpots ? (
+                                <p className="mt-1 text-[13px] font-semibold text-black/45" role="status">
+                                  {t('booking.modal.spotsChecking')}
+                                </p>
                               ) : null}
                             </div>
                             <button
                               type="button"
                               onClick={() => {
-                                if (!isFullClassSlot) selectClassSlot(slot);
+                                if (!isFullClassSlot && !isCheckingSpots) selectClassSlot(slot);
                               }}
-                              disabled={isFullClassSlot}
+                              disabled={isFullClassSlot || isCheckingSpots}
                               className={`rounded-2xl px-7 py-3.5 text-[15px] font-semibold text-white transition disabled:cursor-not-allowed disabled:opacity-45 active:scale-[0.98] disabled:active:scale-100 ${blackCtaShadow}`}
                               style={accentFillStyle}
                             >
