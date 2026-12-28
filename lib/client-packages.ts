@@ -739,7 +739,11 @@ export async function restorePackageCreditForBooking(input: { salonId: string; b
           updated_at = now()
       FROM usage
       WHERE cp.id = usage.package_id
-      RETURNING cp.id, cp.package_name, cp.total_sessions, cp.used_sessions, cp.expires_at
+      RETURNING cp.id, cp.package_name, cp.total_sessions, cp.used_sessions,
+        -- As text (YYYY-MM-DD): a raw date comes back as a JS Date, and its
+        -- String() ("Thu Jan 28 2027 00:00:00 GMT+0000 …") went into the
+        -- cancellation email the client reads.
+        cp.expires_at::text AS expires_at
     )
     SELECT id, package_name, total_sessions, used_sessions, expires_at FROM upd
   ` as {

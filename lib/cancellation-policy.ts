@@ -8,7 +8,10 @@ export type CancellationPolicyResult = {
 };
 
 export type ResetBodyCancellationPolicyResult = {
-  kind: 'full' | 'partial' | 'late';
+  kind: 'full' | 'late';
+  /** Which window applied: Reformer classes 24h, Mat classes 12h. */
+  classType: ResetBodyClassType;
+  windowHours: number;
   creditShouldBeRestored: boolean;
   refundCents: number;
   keepCents: number;
@@ -20,12 +23,10 @@ export type ResetBodyCancellationPolicyResult = {
   }) => string;
 };
 
+export type ResetBodyClassType = 'reformer' | 'mat';
+
 function formatEuros(cents: number) {
   return `€${(cents / 100).toFixed(2)}`;
-}
-
-function startMinutesFromDate(date: Date) {
-  return date.getHours() * 60 + date.getMinutes();
 }
 
 export function shouldUseResetBodyCancellationPolicy(opts: {
@@ -36,91 +37,98 @@ export function shouldUseResetBodyCancellationPolicy(opts: {
   return haystack.includes('reset body') || haystack.includes('resetbody');
 }
 
+/**
+ * Reset Body Lab cancellation windows (owner's rules, Dec 2026):
+ *  - Reformer classes: cancel at least 24 hours before the class.
+ *  - Mat classes (Mat Pilates, Strong Mat, Stretch Mat): at least 12 hours.
+ * Inside the window the package credit comes back (or a card payment is
+ * refunded in full). After it nothing is returned, and a no-show counts as a
+ * late cancellation. There is no partial refund and no morning/afternoon split.
+ *
+ * The type is read from the service name. Every RBL Reformer service carries
+ * "Реформър" in its name ("Пилатес Реформър", "Пилатес Реформър - Начинаещи");
+ * the rest are Mat classes.
+ */
+export function resetBodyClassType(serviceName: string | null | undefined): ResetBodyClassType {
+  return /реформър|reformer/i.test(String(serviceName ?? '')) ? 'reformer' : 'mat';
+}
+
+export const RESET_BODY_CANCEL_WINDOW_HOURS: Record<ResetBodyClassType, number> = {
+  reformer: 24,
+  mat: 12,
+};
+
 export function evaluateResetBodyCancellationPolicy(opts: {
   bookingDatetime: Date;
   amountPaidCents: number;
+  serviceName: string | null | undefined;
   now?: Date;
 }): ResetBodyCancellationPolicyResult {
   const { bookingDatetime, amountPaidCents } = opts;
   const now = opts.now ?? new Date();
   const hoursUntil = (bookingDatetime.getTime() - now.getTime()) / (1000 * 60 * 60);
-  const startMinutes = startMinutesFromDate(bookingDatetime);
-  const afternoonStart = 13 * 60;
-  const isAfternoonClass = startMinutes >= afternoonStart;
-  const lateThresholdHours = isAfternoonClass ? 6 : 12;
-  const classWindow = isAfternoonClass ? 'следобеден' : 'сутрешен';
-  const lateWindow = isAfternoonClass ? 'по-малко от 6 часа' : 'по-малко от 12 часа';
+  const classType = resetBodyClassType(opts.serviceName);
+  const windowHours = RESET_BODY_CANCEL_WINDOW_HOURS[classType];
+  const classLabel = classType === 'reformer' ? 'реформър клас' : 'мат клас';
 
-  if (hoursUntil >= 24) {
+  if (hoursUntil >= windowHours) {
+    const inTime = `Отказът е направен ${windowHours} или повече часа преди класа (срокът за ${classLabel} е ${windowHours} часа).`;
     return {
       kind: 'full',
+      classType,
+      windowHours,
       creditShouldBeRestored: true,
       refundCents: amountPaidCents,
       keepCents: 0,
       policyMessage:
         amountPaidCents > 0
-          ? `Отказът е направен 24 или повече часа преди класа. Ще получите пълно възстановяване на сумата ${formatEuros(amountPaidCents)}.`
-          : 'Отказът е направен 24 или повече часа преди класа. Няма санкция.',
+          ? `${inTime} Ще получите пълно възстановяване на сумата ${formatEuros(amountPaidCents)}.`
+          : `${inTime} Няма санкция.`,
       creditMessage: (details) => details?.packageName
-        ? `Отказът е направен 24 или повече часа преди класа. Кредитът е върнат към пакета „${details.packageName}“. Остават ${details.remainingSessions} кредита, валидни до ${details.expiresAt}.`
-        : 'Отказът е направен 24 или повече часа преди класа. Ако резервацията е била покрита от пакет, кредитът се връща към плана.',
+        ? `${inTime} Кредитът е върнат към пакета „${details.packageName}“. Остават ${details.remainingSessions} кредита, валидни до ${details.expiresAt}.`
+        : `${inTime} Ако резервацията е била покрита от пакет, кредитът се връща към плана.`,
     };
   }
 
-  if (hoursUntil >= lateThresholdHours) {
-    const refundCents = Math.floor(amountPaidCents / 2);
-    const keepCents = amountPaidCents - refundCents;
-    return {
-      kind: 'partial',
-      creditShouldBeRestored: true,
-      refundCents,
-      keepCents,
-      policyMessage:
-        amountPaidCents > 0
-          ? `Отказът е направен в допустимия прозорец за ${classWindow} клас. Ще получите 50% възстановяване на сумата (${formatEuros(refundCents)}), а ${formatEuros(keepCents)} се задържат.`
-          : `Отказът е направен в допустимия прозорец за ${classWindow} клас. Няма санкция.`,
-      creditMessage: (details) => details?.packageName
-        ? `Отказът е направен в допустимия прозорец за ${classWindow} клас. Кредитът е върнат към пакета „${details.packageName}“. Остават ${details.remainingSessions} кредита, валидни до ${details.expiresAt}.`
-        : `Отказът е направен в допустимия прозорец за ${classWindow} клас. Ако резервацията е била покрита от пакет, кредитът не се губи.`,
-    };
-  }
-
+  const late = `Късна отмяна: ${classLabel} е отказан по-малко от ${windowHours} часа преди началото.`;
   return {
     kind: 'late',
+    classType,
+    windowHours,
     creditShouldBeRestored: false,
     refundCents: 0,
     keepCents: amountPaidCents,
     policyMessage:
       amountPaidCents > 0
-        ? `Късна отмяна: ${classWindow} клас е отказан ${lateWindow} преди началото. Платената сума ${formatEuros(amountPaidCents)} не се възстановява.`
-        : `Късна отмяна: ${classWindow} клас е отказан ${lateWindow} преди началото.`,
+        ? `${late} Платената сума ${formatEuros(amountPaidCents)} не се възстановява.`
+        : late,
     creditMessage: () =>
-      `Късна отмяна: ${classWindow} клас е отказан ${lateWindow} преди началото. Ако резервацията е била покрита от пакет, един кредит остава използван. Неявяването се третира като късна отмяна.`,
+      `${late} Ако резервацията е била покрита от пакет, кредитът не се връща. Неявяването се третира като късна отмяна.`,
   };
 }
 
 export function formatResetBodyCancellationPolicySummary(locale: 'bg' | 'en' = 'bg') {
   if (locale === 'en') {
     return [
-      'Cancel 24+ hours before class for a full refund or restored package credit.',
-      'Morning classes (7:30-13:00): 12-24 hours before class gives a 50% refund; package credit is restored.',
-      'Afternoon classes (13:00-19:00): 6-24 hours before class gives a 50% refund; package credit is restored.',
-      'Late cancellations and no-shows lose the paid amount or one package credit.',
+      'Reformer classes: cancel at least 24 hours before the class.',
+      'Mat classes: cancel at least 12 hours before the class.',
+      'Cancelling in time restores your package credit or refunds a card payment in full.',
+      'Late cancellations and no-shows are not credited or refunded.',
     ].join(' ');
   }
 
   return [
-    'При отмяна 24+ часа преди клас получавате пълно възстановяване на сумата или връщане на кредит.',
-    'За сутрешни класове (7:30-13:00) при отмяна 12-24 часа преди клас се възстановяват 50%; при план кредитът не се губи.',
-    'За следобедни класове (13:00-19:00) при отмяна 6-24 часа преди клас се възстановяват 50%; при план кредитът не се губи.',
-    'Късна отмяна и неявяване водят до загуба на сумата или един кредит.',
+    'Реформър класове: отмяна най-малко 24 часа преди класа.',
+    'Мат класове: отмяна най-малко 12 часа преди класа.',
+    'При отмяна в срок кредитът се връща към пакета, а платена сума се възстановява изцяло.',
+    'Късна отмяна и неявяване не се възстановяват — кредитът или сумата се губят.',
   ].join(' ');
 }
 
 export function shortResetBodyCancellationPolicySummary(locale: 'bg' | 'en' = 'bg') {
   return locale === 'en'
-    ? 'Cancellation policy: 24+ hours before class gives a full refund or restored credit. In the partial-cancellation windows, card payments receive 50% back and package credits are restored. Late cancellations and no-shows lose the paid amount or one credit.'
-    : 'Политика при отказ: 24+ часа преди клас получавате пълно възстановяване или връщане на кредит. В прозорците за частична отмяна картовите плащания получават 50% възстановяване, а пакетните кредити се връщат. Късна отмяна и неявяване водят до загуба на сумата или един кредит.';
+    ? 'Cancellation policy: Reformer classes 24 hours, Mat classes 12 hours before the class. In time, your credit is restored or your payment refunded in full; late cancellations and no-shows are not credited or refunded.'
+    : 'Политика при отказ: реформър класове — 24 часа, мат класове — 12 часа преди класа. В срок кредитът се връща или сумата се възстановява изцяло; късна отмяна и неявяване не се възстановяват.';
 }
 
 export function evaluateCancellationPolicy(opts: {

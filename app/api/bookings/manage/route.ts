@@ -20,6 +20,8 @@ import { stripe } from '@/lib/stripe';
 import { parseSalonServices } from '@/lib/salon-services';
 import {
   evaluateResetBodyCancellationPolicy,
+  RESET_BODY_CANCEL_WINDOW_HOURS,
+  resetBodyClassType,
   evaluateCancellationPolicy,
   formatPolicySummary,
   formatResetBodyCancellationPolicySummary,
@@ -28,6 +30,27 @@ import {
 } from '@/lib/cancellation-policy';
 import { restorePackageCreditForBooking } from '@/lib/client-packages';
 import { parseSofiaAppointment } from '@/lib/sofia-time';
+
+/** "Срок за безплатна отмяна: до 26.12.2026, 10:00 ч. (24 часа преди реформър клас)." */
+function resetBodyDeadlineSentence(date: string, time: string, serviceName: string, locale: 'bg' | 'en'): string {
+  const type = resetBodyClassType(serviceName);
+  const hours = RESET_BODY_CANCEL_WINDOW_HOURS[type];
+  const deadline = new Date(parseSofiaAppointment(date, time).getTime() - hours * 3_600_000);
+  const when = new Intl.DateTimeFormat('bg-BG', {
+    timeZone: 'Europe/Sofia', day: '2-digit', month: '2-digit', year: 'numeric',
+    hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+  }).format(deadline);
+  if (locale === 'en') {
+    return `Free cancellation until ${when} (${hours} hours before a ${type === 'reformer' ? 'Reformer' : 'Mat'} class).`;
+  }
+  return `Срок за безплатна отмяна: до ${when} ч. (${hours} часа преди ${type === 'reformer' ? 'реформър' : 'мат'} клас).`;
+}
+
+/** "2027-01-28" → "28.01.2027", the way the client reads a date. */
+function formatBgNumericDate(value: string): string {
+  const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(value ?? ''));
+  return match ? `${match[3]}.${match[2]}.${match[1]}` : String(value ?? '');
+}
 
 export const dynamic = 'force-dynamic';
 
@@ -221,13 +244,15 @@ export async function GET(request: NextRequest) {
   const cancelPolicyHours = matchedService?.cancel_policy_hours ?? 24;
   const cancelPolicyAction: CancelPolicyAction =
     (matchedService?.cancel_policy_action as CancelPolicyAction | undefined) ?? 'keep_deposit';
-  const hasCancelPolicy =
-    (booking.payment_status === 'paid') &&
-    (matchedService?.payment_type === 'deposit' || matchedService?.payment_type === 'full');
   const useResetBodyPolicy = shouldUseResetBodyCancellationPolicy({
     salonName,
     salonSlug: result.salonSlug,
   });
+  // RBL: package bookings lose a credit on a late cancel too, so the client
+  // sees the rule on every booking, not only paid ones.
+  const hasCancelPolicy = useResetBodyPolicy || (
+    (booking.payment_status === 'paid') &&
+    (matchedService?.payment_type === 'deposit' || matchedService?.payment_type === 'full'));
 
   return NextResponse.json({
     id: booking.id,
@@ -243,13 +268,16 @@ export async function GET(request: NextRequest) {
     cancelPolicy: hasCancelPolicy
       ? {
           summary: useResetBodyPolicy
-            ? formatResetBodyCancellationPolicySummary(resolveLanguageCode(result.language))
+            ? resetBodyDeadlineSentence(booking.date, booking.time, booking.service_name, resolveLanguageCode(result.language))
+              + ' ' + formatResetBodyCancellationPolicySummary(resolveLanguageCode(result.language))
             : formatPolicySummary({
                 cancelPolicyHours,
                 cancelPolicyAction,
                 depositAmountEuros: matchedService?.deposit_amount,
               }),
-          policyHours: cancelPolicyHours,
+          policyHours: useResetBodyPolicy
+            ? RESET_BODY_CANCEL_WINDOW_HOURS[resetBodyClassType(booking.service_name)]
+            : cancelPolicyHours,
           policyAction: cancelPolicyAction,
           amountPaidEuros: booking.amount_paid ? booking.amount_paid / 100 : 0,
         }
@@ -293,6 +321,8 @@ export async function PATCH(request: NextRequest) {
       ? evaluateResetBodyCancellationPolicy({
           bookingDatetime,
           amountPaidCents: booking.amount_paid ?? 0,
+          // Reformer classes have a 24h window, Mat classes 12h.
+          serviceName: booking.service_name,
         })
       : null;
 
@@ -360,10 +390,10 @@ export async function PATCH(request: NextRequest) {
         ? resetBodyPolicy.creditMessage(restored ? {
             packageName: restored.packageName,
             remainingSessions: restored.remainingSessions,
-            expiresAt: restored.expiresAt,
+            expiresAt: formatBgNumericDate(restored.expiresAt),
           } : undefined)
         : (restored
-            ? `Отказът е направен повече от 12 часа преди часа. Кредитът е върнат към пакета „${restored.packageName}“. Остават ${restored.remainingSessions} кредита, валидни до ${restored.expiresAt}.`
+            ? `Отказът е направен повече от 12 часа преди часа. Кредитът е върнат към пакета „${restored.packageName}“. Остават ${restored.remainingSessions} кредита, валидни до ${formatBgNumericDate(restored.expiresAt)}.`
             : 'Отказът е направен повече от 12 часа преди часа. Няма наказание.');
     } else {
       clientPolicyMessage = resetBodyPolicy?.creditMessage()
@@ -427,6 +457,16 @@ export async function PATCH(request: NextRequest) {
     const { newDate, newTime } = body;
     if (!newDate || !newTime || !/^\d{4}-\d{2}-\d{2}$/.test(newDate) || !/^\d{2}:\d{2}$/.test(newTime)) {
       return NextResponse.json({ error: 'Невалидна дата или час.' }, { status: 400 });
+    }
+
+    if (shouldUseResetBodyCancellationPolicy({ salonName, salonSlug: result.salonSlug })) {
+      const windowHours = RESET_BODY_CANCEL_WINDOW_HOURS[resetBodyClassType(booking.service_name)];
+      const hoursUntil = (parseSofiaAppointment(booking.date, booking.time).getTime() - Date.now()) / 3_600_000;
+      if (hoursUntil < windowHours) {
+        return NextResponse.json({
+          error: `Пренасрочване е възможно най-късно ${windowHours} часа преди класа. Срокът за този час изтече — ако откажете, кредитът няма да бъде върнат.`,
+        }, { status: 400 });
+      }
     }
 
     const newDatetime = new Date(`${newDate}T${newTime}:00`);
